@@ -103,13 +103,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
         )}
       </div>
 
-      <div
-        className="w-full"
-        style={{
-          height: `${Math.round(58 * Math.max(0.5, Math.min(2.5, viewport.zoom)))}vh`,
-          minHeight: `${Math.round(300 * Math.max(0.5, Math.min(2.5, viewport.zoom)))}px`,
-        }}
-      >
+      <div className="h-[68vh] min-h-[360px] w-full">
         {visible ? (
           <SlideCanvas
             pdf={pdf}
@@ -248,10 +242,10 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
       style={bgStyle}
     >
       <div
-        className="mx-auto flex flex-col gap-8 transition-all duration-150"
+        className="mx-auto flex w-full max-w-6xl flex-col gap-8 will-change-transform"
         style={{
-          width: viewport.zoom > 1 ? `${Math.round(viewport.zoom * 100)}%` : '100%',
-          maxWidth: viewport.zoom > 1 ? 'none' : `${Math.round(1024 * viewport.zoom)}px`,
+          transform: `translate3d(${viewport.panX * 100}%, ${viewport.panY * 100}%, 0) scale(${viewport.zoom})`,
+          transformOrigin: 'top center',
         }}
       >
         {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {

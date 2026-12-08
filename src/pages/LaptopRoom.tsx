@@ -789,7 +789,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         {/* Slide Viewport */}
         <div
           className={`relative flex flex-1 flex-col items-center justify-center overflow-hidden ${
-            presentMode ? 'p-2 sm:p-4' : 'p-4 sm:p-6'
+            presentMode ? 'p-0' : 'p-2 sm:p-3'
           }`}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
@@ -859,125 +859,142 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             />
           )}
 
-          {/* Bottom-left Synced Zoom, Pan & Mode Controls */}
+          {/* Non-overlapping Bottom Controls Bar */}
           {roomState?.hasFile && !presentMode && (
-            <div className="absolute bottom-4 left-4 z-20 flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/95 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md ring-1 ring-slate-200 backdrop-blur-xs">
-              {/* Zoom Controls (synced to phone) */}
-              <button
-                onClick={() =>
-                  updateViewport((prev) => ({
-                    ...prev,
-                    zoom: Math.max(0.5, Number((prev.zoom - 0.15).toFixed(2))),
-                  }))
-                }
-                className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
-                title="Zoom out (synced)"
-              >
-                <Minus className="h-3.5 w-3.5" />
-              </button>
-              <span className="font-mono-code min-w-[40px] text-center">
-                {Math.round(viewport.zoom * 100)}%
-              </span>
-              <button
-                onClick={() =>
-                  updateViewport((prev) => ({
-                    ...prev,
-                    zoom: Math.min(2.5, Number((prev.zoom + 0.15).toFixed(2))),
-                  }))
-                }
-                className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
-                title="Zoom in (synced)"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-
-              <button
-                onClick={() => setPanMode((v) => !v)}
-                className={`cursor-pointer rounded-lg p-1 transition ${
-                  panMode ? 'bg-[#7E03FC] text-white' : 'hover:bg-slate-100 text-slate-600'
-                }`}
-                title="Drag to move / pan canvas (synced)"
-              >
-                <Hand className="h-3.5 w-3.5" />
-              </button>
-
-              {(viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0) && (
+            <div className="mt-2 flex w-full flex-wrap items-center justify-between gap-2 px-1">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/95 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm ring-1 ring-slate-200">
                 <button
-                  onClick={() => updateViewport({ zoom: 1, panX: 0, panY: 0 })}
-                  className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-                  title="Reset zoom & position"
+                  onClick={() =>
+                    updateViewport((prev) => ({
+                      ...prev,
+                      zoom: Math.max(0.5, Number((prev.zoom - 0.15).toFixed(2))),
+                    }))
+                  }
+                  className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
+                  title="Zoom out (synced)"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" />
+                  <Minus className="h-3.5 w-3.5" />
                 </button>
+                <span className="font-mono-code min-w-[40px] text-center">
+                  {Math.round(viewport.zoom * 100)}%
+                </span>
+                <button
+                  onClick={() =>
+                    updateViewport((prev) => ({
+                      ...prev,
+                      zoom: Math.min(2.5, Number((prev.zoom + 0.15).toFixed(2))),
+                    }))
+                  }
+                  className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
+                  title="Zoom in (synced)"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                </button>
+
+                <button
+                  onClick={() => setPanMode((v) => !v)}
+                  className={`cursor-pointer rounded-lg p-1 transition ${
+                    panMode ? 'bg-[#7E03FC] text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                  title="Drag to move / pan canvas (synced)"
+                >
+                  <Hand className="h-3.5 w-3.5" />
+                </button>
+
+                {(viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0) && (
+                  <button
+                    onClick={() => updateViewport({ zoom: 1, panX: 0, panY: 0 })}
+                    className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                    title="Reset zoom & position"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                <div className="mx-0.5 h-4 w-px bg-slate-200" />
+
+                <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                  <button
+                    onClick={() => updateCanvasSettings({ docScale: 1 })}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                      canvasSettings.docScale >= 0.99
+                        ? 'bg-[#7E03FC] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    Full Slide
+                  </button>
+                  <button
+                    onClick={() => updateCanvasSettings({ docScale: 0.85 })}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                      canvasSettings.docScale < 0.99
+                        ? 'bg-[#7E03FC] text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    On Canvas
+                  </button>
+                </div>
+
+                <div className="mx-0.5 h-4 w-px bg-slate-200" />
+
+                <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                  <button
+                    onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                      layoutMode === 'single'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    1-by-1
+                  </button>
+                  <button
+                    onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
+                    className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                      layoutMode === 'continuous'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600'
+                    }`}
+                  >
+                    All Pages
+                  </button>
+                </div>
+              </div>
+
+              {totalPages > 0 && (
+                <div className="flex items-center gap-2 rounded-full bg-white px-3 py-1.5 text-slate-700 shadow-sm ring-1 ring-slate-200">
+                  <button
+                    onClick={handlePrevPage}
+                    disabled={currentPage <= 1}
+                    className="cursor-pointer rounded-full p-1 transition hover:bg-black/10 disabled:opacity-30"
+                    title="Previous slide (Left arrow)"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                  </button>
+                  <span className="font-mono-code min-w-[66px] text-center text-xs font-semibold">
+                    {currentPage} / {totalPages}
+                  </span>
+                  <button
+                    onClick={handleNextPage}
+                    disabled={currentPage >= totalPages}
+                    className="cursor-pointer rounded-full p-1 transition hover:bg-black/10 disabled:opacity-30"
+                    title="Next slide (Right arrow)"
+                  >
+                    <ChevronRight className="h-4 w-4" />
+                  </button>
+                </div>
               )}
-
-              <div className="mx-0.5 h-4 w-px bg-slate-200" />
-
-              {/* Full Slide vs On Canvas */}
-              <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
-                <button
-                  onClick={() => updateCanvasSettings({ docScale: 1 })}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                    canvasSettings.docScale >= 0.99
-                      ? 'bg-[#7E03FC] text-white'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  Full Slide
-                </button>
-                <button
-                  onClick={() => updateCanvasSettings({ docScale: 0.78 })}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                    canvasSettings.docScale < 0.99
-                      ? 'bg-[#7E03FC] text-white'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  On Canvas
-                </button>
-              </div>
-
-              <div className="mx-0.5 h-4 w-px bg-slate-200" />
-
-              {/* 1-by-1 vs All Pages */}
-              <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
-                <button
-                  onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                    layoutMode === 'single'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  1-by-1
-                </button>
-                <button
-                  onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
-                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
-                    layoutMode === 'continuous'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  All Pages
-                </button>
-              </div>
             </div>
           )}
 
-          {/* Slide Navigation Pill */}
-          {roomState?.hasFile && totalPages > 0 && (
-            <div
-              className={`mt-3 flex items-center gap-2 rounded-full px-3 py-1.5 shadow-md transition ${
-                presentMode
-                  ? 'fixed bottom-4 left-1/2 z-30 -translate-x-1/2 bg-slate-900/80 text-white opacity-60 ring-1 ring-white/15 backdrop-blur-md hover:opacity-100'
-                  : 'bg-white text-slate-700 ring-1 ring-slate-200'
-              }`}
-            >
+          {/* Present Mode Floating Pill */}
+          {roomState?.hasFile && presentMode && totalPages > 0 && (
+            <div className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/80 px-3 py-1.5 text-white opacity-60 shadow-md ring-1 ring-white/15 backdrop-blur-md transition hover:opacity-100">
               <button
                 onClick={handlePrevPage}
                 disabled={currentPage <= 1}
-                className="cursor-pointer rounded-full p-1.5 transition hover:bg-black/10 disabled:opacity-30"
+                className="cursor-pointer rounded-full p-1.5 transition hover:bg-white/10 disabled:opacity-30"
                 title="Previous slide (Left arrow)"
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -988,25 +1005,20 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               <button
                 onClick={handleNextPage}
                 disabled={currentPage >= totalPages}
-                className="cursor-pointer rounded-full p-1.5 transition hover:bg-black/10 disabled:opacity-30"
+                className="cursor-pointer rounded-full p-1.5 transition hover:bg-white/10 disabled:opacity-30"
                 title="Next slide (Right arrow)"
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
-
-              {presentMode && (
-                <>
-                  <div className="mx-1 h-4 w-px bg-white/20" />
-                  <button
-                    onClick={togglePresentMode}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white/90 hover:bg-white/10"
-                    title="Exit Present Mode (Esc)"
-                  >
-                    <Minimize2 className="h-3.5 w-3.5" />
-                    Exit
-                  </button>
-                </>
-              )}
+              <div className="mx-1 h-4 w-px bg-white/20" />
+              <button
+                onClick={togglePresentMode}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white/90 hover:bg-white/10"
+                title="Exit Present Mode (Esc)"
+              >
+                <Minimize2 className="h-3.5 w-3.5" />
+                Exit
+              </button>
             </div>
           )}
         </div>

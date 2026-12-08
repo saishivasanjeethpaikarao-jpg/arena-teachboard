@@ -123,7 +123,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const batchTimerRef = useRef<number | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
-  const docScale = Math.max(0.55, Math.min(1, canvasSettings.docScale ?? 0.9));
+  const docScale = Math.max(0.55, Math.min(1, canvasSettings.docScale ?? 0.85));
   const isFullSlide = docScale >= 0.99;
 
   useEffect(() => {
@@ -154,19 +154,35 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       if (cancelled) return;
 
       const baseViewport = page.getViewport({ scale: 1 });
-      const aspect = baseViewport.width / baseViewport.height;
+      const pdfAspect = baseViewport.width / baseViewport.height;
+
+      // In Full Slide mode, fit stage to the PDF page aspect ratio cleanly.
+      // In On Canvas mode, use a 16:9 YouTube widescreen whiteboard stage so portrait PDFs
+      // sit centered with wide Grid/Dots/Ruled rough-work space on both sides!
+      const stageAspect = isFullSlide ? pdfAspect : 16 / 9;
 
       let fitStageW = containerSize.width;
-      let fitStageH = fitStageW / aspect;
+      let fitStageH = fitStageW / stageAspect;
       if (fitStageH > containerSize.height) {
         fitStageH = containerSize.height;
-        fitStageW = fitStageH * aspect;
+        fitStageW = fitStageH * stageAspect;
       }
 
-      fitStageW = Math.max(120, Math.floor(fitStageW));
-      fitStageH = Math.max(120, Math.floor(fitStageH));
+      fitStageW = Math.max(160, Math.floor(fitStageW));
+      fitStageH = Math.max(100, Math.floor(fitStageH));
 
-      const pdfTargetW = Math.max(100, Math.floor(fitStageW * docScale));
+      // Size the locked PDF inside the stage using docScale while keeping both width & height within stage bounds
+      let pdfTargetW = fitStageW * docScale;
+      let pdfTargetH = pdfTargetW / pdfAspect;
+      const maxPdfH = fitStageH * (isFullSlide ? 1 : Math.min(0.92, docScale + 0.06));
+      if (pdfTargetH > maxPdfH) {
+        pdfTargetH = maxPdfH;
+        pdfTargetW = pdfTargetH * pdfAspect;
+      }
+      pdfTargetW = Math.max(100, Math.floor(pdfTargetW));
+
+      // Render PDF once at 2x resolution so GPU zoom up to 250% stays razor-sharp with zero flicker
+      const sharpMultiplier = 2;
 
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
@@ -177,17 +193,20 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         pdf,
         safePage,
         bgCanvasRef.current,
-        pdfTargetW,
+        pdfTargetW * sharpMultiplier,
         (task) => {
           renderTaskRef.current = task;
         }
       );
 
       if (cancelled) return;
+      bgCanvasRef.current.style.width = `${pdfTargetW}px`;
+      bgCanvasRef.current.style.height = `${Math.round(pdfTargetW / pdfAspect)}px`;
+
       setStageSize({ width: fitStageW, height: fitStageH });
 
       if (drawCanvasRef.current) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const dpr = Math.min((window.devicePixelRatio || 1) * 1.5, 3);
         drawCanvasRef.current.width = Math.round(fitStageW * dpr);
         drawCanvasRef.current.height = Math.round(fitStageH * dpr);
         drawCanvasRef.current.style.width = `${fitStageW}px`;
@@ -204,7 +223,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [pdf, pageNumber, containerSize, docScale]);
+  }, [pdf, pageNumber, containerSize, docScale, isFullSlide]);
 
   useEffect(() => {
     if (!drawCanvasRef.current || stageSize.width === 0) return;
@@ -237,7 +256,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawCanvasRef.current) return;
 
-    // Pan mode (either Pan tool selected on Phone, or allowPanOnDrag on Laptop)
     if ((tool === 'pan' && interactive) || (!interactive && allowPanOnDrag)) {
       e.preventDefault();
       drawCanvasRef.current.setPointerCapture(e.pointerId);
@@ -263,7 +281,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     }
 
     const defaultSize =
-      strokeSize ?? (tool === 'highlighter' ? 0.026 : tool === 'eraser' ? 0.032 : 0.0045);
+      strokeSize ?? (tool === 'highlighter' ? 0.022 : tool === 'eraser' ? 0.028 : 0.0038);
 
     const newStroke: Stroke = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -312,7 +330,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     const pts = activeStrokeRef.current.points;
     const prev = pts[pts.length - 1];
 
-    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.0015) return;
+    if (prev && Math.hypot(pt.x - prev.x, pt.y - prev.y) < 0.0012) return;
 
     pts.push(pt);
     pendingPointsRef.current.push(pt);
@@ -410,11 +428,11 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     >
       {pdf ? (
         <div
-          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10 transition-transform duration-75"
+          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10 will-change-transform"
           style={{
             width: stageSize.width || 'auto',
             height: stageSize.height || 'auto',
-            transform: `translate(${viewport.panX * 100}%, ${viewport.panY * 100}%) scale(${viewport.zoom})`,
+            transform: `translate3d(${viewport.panX * 100}%, ${viewport.panY * 100}%, 0) scale(${viewport.zoom})`,
             transformOrigin: 'center center',
             ...patternStyle,
           }}
@@ -423,12 +441,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
           <div
             className={`relative ${
               !isFullSlide
-                ? 'rounded-md border border-dashed border-slate-400/70 shadow-lg'
+                ? 'rounded-md border border-dashed border-slate-400/70 shadow-md'
                 : ''
             }`}
           >
             {!isFullSlide && (
-              <div className="pointer-events-none absolute -top-6 left-0 inline-flex items-center gap-1 rounded-md bg-slate-800/85 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
+              <div className="pointer-events-none absolute -top-5 left-0 inline-flex items-center gap-1 rounded bg-slate-800/85 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-xs">
                 <Lock className="h-2.5 w-2.5 text-amber-400" />
                 Locked
               </div>

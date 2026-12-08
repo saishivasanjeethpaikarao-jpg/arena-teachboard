@@ -139,66 +139,95 @@ export async function exportAnnotatedPdf(
   pdfUrl: string,
   strokesByPage: Record<string, Stroke[]>,
   originalFileName: string,
-  docScale = 1
+  docScale = 0.85
 ): Promise<void> {
   const response = await fetch(pdfUrl);
   if (!response.ok) {
     throw new Error('Failed to fetch PDF for export');
   }
   const pdfBytes = await response.arrayBuffer();
-  const pdfDoc = await PDFDocument.load(pdfBytes);
-  const pages = pdfDoc.getPages();
+  const srcDoc = await PDFDocument.load(pdfBytes);
+  const safeScale = Math.max(0.55, Math.min(1, docScale || 0.85));
+  const isFullSlide = safeScale >= 0.99;
 
-  for (let i = 0; i < pages.length; i++) {
-    const pageNum = i + 1;
-    const strokes = strokesByPage[String(pageNum)];
-    if (!strokes || strokes.length === 0) continue;
+  if (isFullSlide) {
+    const pages = srcDoc.getPages();
+    for (let i = 0; i < pages.length; i++) {
+      const strokes = strokesByPage[String(i + 1)];
+      if (!strokes || strokes.length === 0) continue;
 
-    const page = pages[i];
-    const { width, height } = page.getSize();
+      const page = pages[i];
+      const { width, height } = page.getSize();
+      const offscreen = document.createElement('canvas');
+      offscreen.width = Math.round(width * 2);
+      offscreen.height = Math.round(height * 2);
+      renderStrokesToCanvas(offscreen, strokes);
 
-    // Render strokes at 2x resolution for crisp export
-    const exportScale = 2;
-    const offscreen = document.createElement('canvas');
-    offscreen.width = Math.round(width * exportScale);
-    offscreen.height = Math.round(height * exportScale);
+      const pngBytes = await fetch(offscreen.toDataURL('image/png')).then((r) => r.arrayBuffer());
+      const pngImage = await srcDoc.embedPng(pngBytes);
+      page.drawImage(pngImage, { x: 0, y: 0, width, height });
+    }
 
-    // Map stage-normalized coordinates back to PDF-normalized coordinates if docScale < 1
-    const safeScale = Math.max(0.55, Math.min(1, docScale || 1));
-    const mappedStrokes =
-      safeScale < 0.999
-        ? strokes.map((s) => ({
-            ...s,
-            size: s.size / safeScale,
-            points: s.points.map((p) => ({
-              x: (p.x - 0.5) / safeScale + 0.5,
-              y: (p.y - 0.5) / safeScale + 0.5,
-            })),
-          }))
-        : strokes;
-
-    renderStrokesToCanvas(offscreen, mappedStrokes);
-
-    const pngDataUrl = offscreen.toDataURL('image/png');
-    const pngBytes = await fetch(pngDataUrl).then((r) => r.arrayBuffer());
-    const pngImage = await pdfDoc.embedPng(pngBytes);
-
-    page.drawImage(pngImage, {
-      x: 0,
-      y: 0,
-      width,
-      height,
-    });
+    const outBytes = await srcDoc.save();
+    const blob = new Blob([outBytes.slice().buffer], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${originalFileName.replace(/\.(pdf|pptx)$/i, '')}-annotated.pdf`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    return;
   }
 
-  const outBytes = await pdfDoc.save();
+  // On Canvas mode: preserve both the centered locked PDF and all rough-work notes in side margins on 16:9 pages
+  const outDoc = await PDFDocument.create();
+  const srcPages = srcDoc.getPages();
+  const STAGE_W = 1280;
+  const STAGE_H = 720;
+
+  for (let i = 0; i < srcPages.length; i++) {
+    const srcPage = srcPages[i];
+    const { width: pW, height: pH } = srcPage.getSize();
+    const pdfAspect = pW / pH;
+
+    let drawW = STAGE_W * safeScale;
+    let drawH = drawW / pdfAspect;
+    const maxH = STAGE_H * Math.min(0.92, safeScale + 0.06);
+    if (drawH > maxH) {
+      drawH = maxH;
+      drawW = drawH * pdfAspect;
+    }
+
+    const outPage = outDoc.addPage([STAGE_W, STAGE_H]);
+    const embeddedPage = await outDoc.embedPage(srcPage);
+    outPage.drawPage(embeddedPage, {
+      x: (STAGE_W - drawW) / 2,
+      y: (STAGE_H - drawH) / 2,
+      width: drawW,
+      height: drawH,
+    });
+
+    const strokes = strokesByPage[String(i + 1)];
+    if (strokes && strokes.length > 0) {
+      const offscreen = document.createElement('canvas');
+      offscreen.width = STAGE_W * 2;
+      offscreen.height = STAGE_H * 2;
+      renderStrokesToCanvas(offscreen, strokes);
+
+      const pngBytes = await fetch(offscreen.toDataURL('image/png')).then((r) => r.arrayBuffer());
+      const pngImage = await outDoc.embedPng(pngBytes);
+      outPage.drawImage(pngImage, { x: 0, y: 0, width: STAGE_W, height: STAGE_H });
+    }
+  }
+
+  const outBytes = await outDoc.save();
   const blob = new Blob([outBytes.slice().buffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
-
   const link = document.createElement('a');
-  const baseName = originalFileName.replace(/\.pdf$/i, '');
   link.href = url;
-  link.download = `${baseName}-annotated.pdf`;
+  link.download = `${originalFileName.replace(/\.(pdf|pptx)$/i, '')}-annotated.pdf`;
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
