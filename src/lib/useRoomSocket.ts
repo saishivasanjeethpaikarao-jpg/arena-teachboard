@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { io, Socket } from 'socket.io-client';
-import type { CanvasSettings, Point, RoomPresence, RoomState, Stroke } from '../types';
+import type {
+  CanvasSettings,
+  Point,
+  RoomPresence,
+  RoomState,
+  Stroke,
+  ViewportState,
+} from '../types';
 
 export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const socketRef = useRef<Socket | null>(null);
@@ -13,10 +20,38 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const [laserPoint, setLaserPoint] = useState<{ page: number; point: Point } | null>(
     null
   );
+  const [viewport, setViewport] = useState<ViewportState>({
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+  });
 
   useEffect(() => {
+    let cancelled = false;
+
+    // Immediately hydrate room state via HTTP so PDF loading starts without waiting for WS upgrade
+    fetch(`/api/rooms/${code}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          if (res.status === 404 && !cancelled) {
+            setError('Room not found. Check the room code and try again.');
+          }
+          return;
+        }
+        const data: RoomState = await res.json();
+        if (!cancelled) {
+          setRoomState((prev) => prev || data);
+          if (data.viewport) setViewport(data.viewport);
+        }
+      })
+      .catch(() => {});
+
+    // Use polling-first transport so mobile networks + Cloudflare/Render proxies connect reliably, then upgrade to WS
     const socket = io({
-      transports: ['websocket', 'polling'],
+      transports: ['polling', 'websocket'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 500,
     });
     socketRef.current = socket;
 
@@ -36,6 +71,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('room-state', (state: RoomState) => {
       setRoomState(state);
+      if (state.viewport) setViewport(state.viewport);
     });
 
     socket.on('file-updated', (state: RoomState) => {
@@ -122,6 +158,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
       }
     );
 
+    socket.on('viewport-updated', ({ viewport: vp }: { viewport: ViewportState }) => {
+      setViewport(vp);
+    });
+
     socket.on(
       'strokes-replaced',
       ({ page, strokes }: { page: number; strokes: Stroke[] }) => {
@@ -146,6 +186,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     );
 
     return () => {
+      cancelled = true;
       socket.disconnect();
       socketRef.current = null;
     };
@@ -238,6 +279,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
                 spacing: 32,
                 boardColor: 'auto',
                 docScale: 0.9,
+                layoutMode: 'single',
                 ...prev.canvasSettings,
                 ...partial,
               },
@@ -252,6 +294,23 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     [code]
   );
 
+  const updateViewport = useCallback(
+    (nextOrUpdater: ViewportState | ((prev: ViewportState) => ViewportState)) => {
+      setViewport((prev) => {
+        const next =
+          typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+        const clamped: ViewportState = {
+          zoom: Math.max(0.5, Math.min(2.5, Number(next.zoom) || 1)),
+          panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
+          panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
+        };
+        socketRef.current?.emit('viewport-update', { code, viewport: clamped });
+        return clamped;
+      });
+    },
+    [code]
+  );
+
   return {
     connected,
     error,
@@ -259,6 +318,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     setRoomState,
     remoteActiveStrokes,
     laserPoint,
+    viewport,
     setTotalPages,
     changePage,
     emitStrokeStart,
@@ -269,5 +329,6 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     undoStroke,
     clearPage,
     updateCanvasSettings,
+    updateViewport,
   };
 }

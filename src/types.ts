@@ -1,4 +1,10 @@
-export type StrokeTool = 'pen' | 'highlighter' | 'eraser' | 'laser';
+export type StrokeTool = 'pen' | 'highlighter' | 'eraser' | 'laser' | 'pan';
+
+export interface ViewportState {
+  zoom: number; // 0.5..2.5
+  panX: number; // normalized -0.8..0.8
+  panY: number; // normalized -0.8..0.8
+}
 
 export type CanvasPattern =
   | 'plain'
@@ -45,6 +51,7 @@ export interface RoomState {
   currentPage: number;
   strokesByPage: Record<string, Stroke[]>;
   canvasSettings?: CanvasSettings;
+  viewport?: ViewportState;
   presence: RoomPresence;
   updatedAt?: number;
 }

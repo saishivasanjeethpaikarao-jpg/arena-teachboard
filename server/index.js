@@ -1,4 +1,5 @@
 import express from 'express';
+import compression from 'compression';
 import http from 'http';
 import { Server } from 'socket.io';
 import multer from 'multer';
@@ -119,11 +120,13 @@ function serializeRoom(room) {
     currentPage: room.currentPage,
     strokesByPage: room.strokesByPage,
     canvasSettings: room.canvasSettings,
+    viewport: room.viewport || { zoom: 1, panX: 0, panY: 0 },
     presence: getPresence(room),
     updatedAt: room.updatedAt,
   };
 }
 
+app.use(compression());
 app.use(express.json());
 app.use(attachUser);
 registerAuthRoutes(app);
@@ -598,15 +601,35 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
   }
 });
 
-// Serve the uploaded PDF for a room
+// Serve the uploaded PDF for a room (supports Range requests for fast multi-page streaming)
 app.get('/api/rooms/:code/file', async (req, res) => {
   const room = await getRoom(req.params.code);
   if (!room || !room.fileBuffer) {
     return res.status(404).json({ error: 'File not found' });
   }
+  const buf = room.fileBuffer;
+  const total = buf.length;
   res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Cache-Control', 'no-store');
-  res.send(room.fileBuffer);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+
+  const range = req.headers.range;
+  if (range) {
+    const match = range.match(/bytes=(\d+)-(\d*)/);
+    if (match) {
+      const start = parseInt(match[1], 10);
+      const end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+      if (start >= 0 && start < total && end >= start) {
+        res.status(206);
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', end - start + 1);
+        return res.send(buf.subarray(start, end + 1));
+      }
+    }
+  }
+
+  res.setHeader('Content-Length', total);
+  res.send(buf);
 });
 
 // Socket.IO real-time sync
@@ -693,6 +716,17 @@ io.on('connection', (socket) => {
     io.to(room.code).emit('canvas-settings-updated', {
       canvasSettings: room.canvasSettings,
     });
+  });
+
+  socket.on('viewport-update', async ({ code, viewport }) => {
+    const room = await getRoom(code);
+    if (!room || !viewport) return;
+    room.viewport = {
+      zoom: Math.max(0.5, Math.min(2.5, Number(viewport.zoom) || 1)),
+      panX: Number(viewport.panX) || 0,
+      panY: Number(viewport.panY) || 0,
+    };
+    socket.to(room.code).emit('viewport-updated', { viewport: room.viewport });
   });
 
   socket.on('undo-stroke', async ({ code, page }) => {

@@ -14,12 +14,14 @@ import {
   FileText,
   FileUp,
   Globe,
+  Hand,
   Layers,
   Library,
   Maximize2,
   Minimize2,
   Minus,
   Plus,
+  RotateCcw,
   Settings,
   Smartphone,
   Square,
@@ -55,10 +57,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     roomState,
     remoteActiveStrokes,
     laserPoint,
+    viewport,
     setTotalPages,
     changePage,
     clearPage,
     updateCanvasSettings,
+    updateViewport,
   } = useRoomSocket(code, 'laptop');
 
   const canvasSettings = roomState?.canvasSettings || {
@@ -80,6 +84,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [showSlidesPanel, setShowSlidesPanel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [panMode, setPanMode] = useState(false);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
   const [libraryError, setLibraryError] = useState<string | null>(null);
@@ -738,10 +743,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               strokesByPage={roomState.strokesByPage}
               remoteActiveStrokes={remoteActiveStrokes}
               canvasSettings={canvasSettings}
+              viewport={viewport}
               laserPoint={laserPoint}
               interactive={false}
               onSelectPage={(p) => changePage(p)}
               onDeletePage={!presentMode ? handleDeleteSlide : undefined}
+              onViewportChange={updateViewport}
             />
           ) : (
             <SlideCanvas
@@ -750,63 +757,117 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               strokes={pageStrokes}
               remoteActiveStrokes={activeRemoteList}
               canvasSettings={canvasSettings}
+              viewport={viewport}
               laserPoint={activeLaser}
               interactive={false}
+              allowPanOnDrag={panMode}
+              onViewportChange={updateViewport}
             />
           )}
 
-          {/* Bottom-left Mode & Zoom Pill (Full Slide 100% vs On Canvas Margin) */}
+          {/* Bottom-left Synced Zoom, Pan & Mode Controls */}
           {roomState?.hasFile && !presentMode && (
-            <div className="absolute bottom-4 left-4 z-20 flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-md ring-1 ring-slate-200">
+            <div className="absolute bottom-4 left-4 z-20 flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/95 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-md ring-1 ring-slate-200 backdrop-blur-xs">
+              {/* Zoom Controls (synced to phone) */}
               <button
                 onClick={() =>
-                  updateCanvasSettings({
-                    docScale: Math.max(0.55, Number((canvasSettings.docScale - 0.05).toFixed(2))),
-                  })
+                  updateViewport((prev) => ({
+                    ...prev,
+                    zoom: Math.max(0.5, Number((prev.zoom - 0.15).toFixed(2))),
+                  }))
                 }
-                className="cursor-pointer rounded-full p-1 hover:bg-slate-100"
-                title="Zoom out slide to add margin space for notes"
+                className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
+                title="Zoom out (synced)"
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
               <span className="font-mono-code min-w-[40px] text-center">
-                {Math.round(canvasSettings.docScale * 100)}%
+                {Math.round(viewport.zoom * 100)}%
               </span>
               <button
                 onClick={() =>
-                  updateCanvasSettings({
-                    docScale: Math.min(1, Number((canvasSettings.docScale + 0.05).toFixed(2))),
-                  })
+                  updateViewport((prev) => ({
+                    ...prev,
+                    zoom: Math.min(2.5, Number((prev.zoom + 0.15).toFixed(2))),
+                  }))
                 }
-                className="cursor-pointer rounded-full p-1 hover:bg-slate-100"
-                title="Zoom in slide"
+                className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
+                title="Zoom in (synced)"
               >
                 <Plus className="h-3.5 w-3.5" />
               </button>
-              <div className="mx-0.5 h-4 w-px bg-slate-200" />
+
               <button
-                onClick={() =>
-                  updateCanvasSettings({
-                    docScale: canvasSettings.docScale >= 0.99 ? 0.75 : 1,
-                  })
-                }
-                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-[#7E03FC] hover:bg-[#7E03FC]/10"
-                title="Switch between Full Slide (100%) and On Canvas with Margins (75%)"
+                onClick={() => setPanMode((v) => !v)}
+                className={`cursor-pointer rounded-lg p-1 transition ${
+                  panMode ? 'bg-[#7E03FC] text-white' : 'hover:bg-slate-100 text-slate-600'
+                }`}
+                title="Drag to move / pan canvas (synced)"
               >
-                {canvasSettings.docScale >= 0.99 ? 'On Canvas' : 'Full Slide'}
+                <Hand className="h-3.5 w-3.5" />
               </button>
+
+              {(viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0) && (
+                <button
+                  onClick={() => updateViewport({ zoom: 1, panX: 0, panY: 0 })}
+                  className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                  title="Reset zoom & position"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
+              )}
+
               <div className="mx-0.5 h-4 w-px bg-slate-200" />
-              <button
-                onClick={() =>
-                  updateCanvasSettings({
-                    layoutMode: layoutMode === 'continuous' ? 'single' : 'continuous',
-                  })
-                }
-                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
-                title="Switch between 1-by-1 Slide and All Pages on Canvas"
-              >
-                {layoutMode === 'continuous' ? '1-by-1' : 'All Pages'}
-              </button>
+
+              {/* Full Slide vs On Canvas */}
+              <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  onClick={() => updateCanvasSettings({ docScale: 1 })}
+                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                    canvasSettings.docScale >= 0.99
+                      ? 'bg-[#7E03FC] text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Full Slide
+                </button>
+                <button
+                  onClick={() => updateCanvasSettings({ docScale: 0.78 })}
+                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                    canvasSettings.docScale < 0.99
+                      ? 'bg-[#7E03FC] text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  On Canvas
+                </button>
+              </div>
+
+              <div className="mx-0.5 h-4 w-px bg-slate-200" />
+
+              {/* 1-by-1 vs All Pages */}
+              <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
+                <button
+                  onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
+                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                    layoutMode === 'single'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  1-by-1
+                </button>
+                <button
+                  onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
+                  className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                    layoutMode === 'continuous'
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  All Pages
+                </button>
+              </div>
             </div>
           )}
 

@@ -6,10 +6,13 @@ import {
   Crosshair,
   Eraser,
   FilePlus2,
+  Hand,
   Highlighter,
   Pen,
   Trash2,
   Undo2,
+  ZoomIn,
+  ZoomOut,
   AlertCircle,
   Loader2,
 } from 'lucide-react';
@@ -47,6 +50,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     roomState,
     remoteActiveStrokes,
     laserPoint,
+    viewport,
     changePage,
     emitStrokeStart,
     emitStrokePoints,
@@ -55,6 +59,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     emitLaserEnd,
     undoStroke,
     clearPage,
+    updateViewport,
   } = useRoomSocket(code, 'phone');
 
   const [pdf, setPdf] = useState<PDFDocProxy | null>(null);
@@ -174,6 +179,30 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
 
         <div className="flex items-center gap-1">
           <button
+            onClick={() =>
+              updateViewport((prev) => ({
+                ...prev,
+                zoom: Math.max(0.5, Number((prev.zoom - 0.2).toFixed(2))),
+              }))
+            }
+            className="flex h-9 w-8 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
+            title="Zoom out (synced)"
+          >
+            <ZoomOut className="h-4 w-4" />
+          </button>
+          <button
+            onClick={() =>
+              updateViewport((prev) => ({
+                ...prev,
+                zoom: Math.min(2.5, Number((prev.zoom + 0.2).toFixed(2))),
+              }))
+            }
+            className="flex h-9 w-8 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
+            title="Zoom in (synced)"
+          >
+            <ZoomIn className="h-4 w-4" />
+          </button>
+          <button
             onClick={handleAddBlankSlide}
             disabled={addingBlank}
             className="flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 active:bg-white/10 disabled:opacity-40"
@@ -220,6 +249,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             strokesByPage={roomState.strokesByPage}
             remoteActiveStrokes={remoteActiveStrokes}
             canvasSettings={roomState.canvasSettings}
+            viewport={viewport}
             laserPoint={laserPoint}
             interactive={true}
             tool={tool}
@@ -235,6 +265,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             onStrokeEnd={(pageNum, stroke) => emitStrokeEnd(pageNum, stroke)}
             onLaserMove={(pageNum, point) => emitLaserMove(pageNum, point)}
             onLaserEnd={emitLaserEnd}
+            onViewportChange={updateViewport}
           />
         ) : (
           <SlideCanvas
@@ -243,6 +274,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             strokes={pageStrokes}
             remoteActiveStrokes={activeRemoteList}
             canvasSettings={roomState?.canvasSettings}
+            viewport={viewport}
             laserPoint={activeLaser}
             interactive={true}
             tool={tool}
@@ -258,6 +290,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             onStrokeEnd={(stroke) => emitStrokeEnd(currentPage, stroke)}
             onLaserMove={(point) => emitLaserMove(currentPage, point)}
             onLaserEnd={emitLaserEnd}
+            onViewportChange={updateViewport}
           />
         )}
 
@@ -367,6 +400,21 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
           >
             <Crosshair className="h-5 w-5" />
             <span className="mt-0.5 text-[10px] font-medium">Laser</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setTool('pan');
+              setShowColors(false);
+            }}
+            className={`flex h-12 min-w-[44px] flex-col items-center justify-center rounded-xl px-1.5 transition active:scale-95 ${
+              tool === 'pan'
+                ? 'bg-[#7E03FC] text-white shadow-lg shadow-[#7E03FC]/30'
+                : 'text-slate-300 hover:bg-white/10'
+            }`}
+          >
+            <Hand className="h-5 w-5" />
+            <span className="mt-0.5 text-[10px] font-medium">Move</span>
           </button>
 
           <button

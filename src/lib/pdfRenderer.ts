@@ -14,6 +14,9 @@ export async function loadPdfDocument(url: string): Promise<PDFDocProxy> {
   const loadingTask = pdfjsLib.getDocument({
     url,
     withCredentials: false,
+    rangeChunkSize: 65536,
+    disableAutoFetch: true,
+    disableStream: false,
   });
   return await loadingTask.promise;
 }

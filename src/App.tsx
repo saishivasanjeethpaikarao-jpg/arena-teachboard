@@ -1,12 +1,27 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { Suspense, lazy, useEffect, useState, useCallback } from 'react';
 import { trackEvent } from './lib/analytics';
 import { getSupabaseClient } from './lib/supabase';
-import { HomePage } from './pages/HomePage';
-import { JoinPage } from './pages/JoinPage';
-import { LandingPage } from './pages/LandingPage';
-import { LaptopRoom } from './pages/LaptopRoom';
-import { PhoneRoom } from './pages/PhoneRoom';
 import type { AuthUser } from './types';
+
+const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
+const JoinPage = lazy(() => import('./pages/JoinPage').then((m) => ({ default: m.JoinPage })));
+const LandingPage = lazy(() =>
+  import('./pages/LandingPage').then((m) => ({ default: m.LandingPage }))
+);
+const LaptopRoom = lazy(() =>
+  import('./pages/LaptopRoom').then((m) => ({ default: m.LaptopRoom }))
+);
+const PhoneRoom = lazy(() =>
+  import('./pages/PhoneRoom').then((m) => ({ default: m.PhoneRoom }))
+);
+
+function LoadingScreen() {
+  return (
+    <div className="flex min-h-screen items-center justify-center bg-[#FBFBFA] text-xs font-medium text-slate-500">
+      Loading Arena AI Teach Board...
+    </div>
+  );
+}
 
 export function App() {
   const [locationKey, setLocationKey] = useState(
@@ -38,7 +53,6 @@ export function App() {
         return;
       }
 
-      // If returning from Supabase Google OAuth redirect, exchange token for session cookie
       if (sbCfg.configured) {
         const supabase = getSupabaseClient(sbCfg.url, sbCfg.anonKey);
         if (supabase) {
@@ -54,7 +68,11 @@ export function App() {
               const exData = await exRes.json();
               setUser(exData.user || null);
               if (window.location.hash.includes('access_token')) {
-                window.history.replaceState({}, '', window.location.pathname + window.location.search);
+                window.history.replaceState(
+                  {},
+                  '',
+                  window.location.pathname + window.location.search
+                );
               }
               return;
             }
@@ -104,12 +122,14 @@ export function App() {
   const url = new URL(window.location.href);
   const pathParts = url.pathname.split('/').filter(Boolean);
 
-  // Public phone join page (no login required on phone)
   if (pathParts[0] === 'join') {
-    return <JoinPage key={locationKey} onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<LoadingScreen />}>
+        <JoinPage key={locationKey} onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
-  // Room route
   if (pathParts[0] === 'room' && pathParts[1]) {
     const code = pathParts[1].toUpperCase();
     const roleParam = url.searchParams.get('role');
@@ -119,63 +139,66 @@ export function App() {
       'ontouchstart' in window &&
       roleParam !== 'laptop';
 
-    // Phone role never requires Google login
     if (roleParam === 'phone' || isSmallTouchScreen) {
-      return <PhoneRoom key={`${code}-phone`} code={code} onNavigate={navigate} />;
+      return (
+        <Suspense fallback={<LoadingScreen />}>
+          <PhoneRoom key={`${code}-phone`} code={code} onNavigate={navigate} />
+        </Suspense>
+      );
     }
 
-    // Laptop teacher workspace requires mandatory Google login
     if (!authLoaded) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-[#FBFBFA] text-xs font-medium text-slate-500">
-          Loading Teach Board...
-        </div>
-      );
+      return <LoadingScreen />;
     }
 
     if (!user) {
       return (
-        <LandingPage
-          googleConfigured={googleConfigured}
-          supabaseConfig={supabaseConfig}
-          authPromptMessage={`Sign in with Google to open Room ${code} on your laptop.`}
-          onAuthSuccess={fetchAuth}
-          onNavigate={navigate}
-        />
+        <Suspense fallback={<LoadingScreen />}>
+          <LandingPage
+            googleConfigured={googleConfigured}
+            supabaseConfig={supabaseConfig}
+            authPromptMessage={`Sign in with Google to open Room ${code} on your laptop.`}
+            onAuthSuccess={fetchAuth}
+            onNavigate={navigate}
+          />
+        </Suspense>
       );
     }
 
-    return <LaptopRoom key={`${code}-laptop`} code={code} onNavigate={navigate} />;
+    return (
+      <Suspense fallback={<LoadingScreen />}>
+        <LaptopRoom key={`${code}-laptop`} code={code} onNavigate={navigate} />
+      </Suspense>
+    );
   }
 
-  // Root route: Landing Page when signed out, Teacher Dashboard when signed in
   if (!authLoaded) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-[#FBFBFA] text-xs font-medium text-slate-500">
-        Loading Teach Board...
-      </div>
-    );
+    return <LoadingScreen />;
   }
 
   if (!user) {
     return (
-      <LandingPage
-        key={`landing-${locationKey}`}
-        googleConfigured={googleConfigured}
-        supabaseConfig={supabaseConfig}
-        onAuthSuccess={fetchAuth}
-        onNavigate={navigate}
-      />
+      <Suspense fallback={<LoadingScreen />}>
+        <LandingPage
+          key={`landing-${locationKey}`}
+          googleConfigured={googleConfigured}
+          supabaseConfig={supabaseConfig}
+          onAuthSuccess={fetchAuth}
+          onNavigate={navigate}
+        />
+      </Suspense>
     );
   }
 
   return (
-    <HomePage
-      key={`home-${locationKey}`}
-      user={user}
-      onLogout={handleLogout}
-      onNavigate={navigate}
-    />
+    <Suspense fallback={<LoadingScreen />}>
+      <HomePage
+        key={`home-${locationKey}`}
+        user={user}
+        onLogout={handleLogout}
+        onNavigate={navigate}
+      />
+    </Suspense>
   );
 }
 

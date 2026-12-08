@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Lock } from 'lucide-react';
 import type { PDFDocProxy } from '../lib/pdfRenderer';
 import { renderPdfPageToCanvas, renderStrokesToCanvas } from '../lib/pdfRenderer';
-import type { CanvasSettings, Point, Stroke, StrokeTool } from '../types';
+import type { CanvasSettings, Point, Stroke, StrokeTool, ViewportState } from '../types';
 
 interface SlideCanvasProps {
   pdf: PDFDocProxy | null;
@@ -10,8 +10,10 @@ interface SlideCanvasProps {
   strokes: Stroke[];
   remoteActiveStrokes: Stroke[];
   canvasSettings?: CanvasSettings;
+  viewport?: ViewportState;
   laserPoint?: Point | null;
   interactive?: boolean;
+  allowPanOnDrag?: boolean;
   tool?: StrokeTool;
   color?: string;
   strokeSize?: number;
@@ -20,6 +22,7 @@ interface SlideCanvasProps {
   onStrokeEnd?: (stroke: Stroke) => void;
   onLaserMove?: (point: Point) => void;
   onLaserEnd?: () => void;
+  onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
 }
 
 const DEFAULT_CANVAS_SETTINGS: CanvasSettings = {
@@ -27,7 +30,10 @@ const DEFAULT_CANVAS_SETTINGS: CanvasSettings = {
   spacing: 32,
   boardColor: 'auto',
   docScale: 0.9,
+  layoutMode: 'single',
 };
+
+const DEFAULT_VIEWPORT: ViewportState = { zoom: 1, panX: 0, panY: 0 };
 
 function getPatternStyle(settings: CanvasSettings): React.CSSProperties {
   const s = Math.max(16, Math.min(64, settings.spacing || 32));
@@ -86,8 +92,10 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   strokes,
   remoteActiveStrokes,
   canvasSettings = DEFAULT_CANVAS_SETTINGS,
+  viewport = DEFAULT_VIEWPORT,
   laserPoint = null,
   interactive = false,
+  allowPanOnDrag = false,
   tool = 'pen',
   color = '#7E03FC',
   strokeSize,
@@ -96,6 +104,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   onStrokeEnd,
   onLaserMove,
   onLaserEnd,
+  onViewportChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -106,13 +115,16 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
   const activeStrokeRef = useRef<Stroke | null>(null);
   const isLaserActiveRef = useRef(false);
+  const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(
+    null
+  );
   const pendingPointsRef = useRef<Point[]>([]);
   const batchTimerRef = useRef<number | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
   const docScale = Math.max(0.55, Math.min(1, canvasSettings.docScale ?? 0.9));
+  const isFullSlide = docScale >= 0.99;
 
-  // Observe container size
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
@@ -128,7 +140,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  // Compute outer stage size (16:9 or matching page aspect) and render locked PDF centered at docScale
   useEffect(() => {
     let cancelled = false;
 
@@ -144,7 +155,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       const baseViewport = page.getViewport({ scale: 1 });
       const aspect = baseViewport.width / baseViewport.height;
 
-      // Stage fills the available container cleanly while preserving aspect
       let fitStageW = containerSize.width;
       let fitStageH = fitStageW / aspect;
       if (fitStageH > containerSize.height) {
@@ -175,7 +185,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       if (cancelled) return;
       setStageSize({ width: fitStageW, height: fitStageH });
 
-      // Full-stage annotation canvas covers both the locked PDF and the margin around it
       if (drawCanvasRef.current) {
         const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
         drawCanvasRef.current.width = Math.round(fitStageW * dpr);
@@ -196,7 +205,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     };
   }, [pdf, pageNumber, containerSize, docScale]);
 
-  // Redraw annotation layer whenever strokes, remoteActiveStrokes, or stageSize changes
   useEffect(() => {
     if (!drawCanvasRef.current || stageSize.width === 0) return;
     const activeList = activeStrokeRef.current
@@ -226,7 +234,22 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   }, [onStrokePoints]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive || !drawCanvasRef.current) return;
+    if (!drawCanvasRef.current) return;
+
+    // Pan mode (either Pan tool selected on Phone, or allowPanOnDrag on Laptop)
+    if ((tool === 'pan' && interactive) || (!interactive && allowPanOnDrag)) {
+      e.preventDefault();
+      drawCanvasRef.current.setPointerCapture(e.pointerId);
+      panStartRef.current = {
+        x: e.clientX,
+        y: e.clientY,
+        panX: viewport.panX,
+        panY: viewport.panY,
+      };
+      return;
+    }
+
+    if (!interactive) return;
     e.preventDefault();
     drawCanvasRef.current.setPointerCapture(e.pointerId);
 
@@ -243,7 +266,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     const newStroke: Stroke = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      tool,
+      tool: tool as 'pen' | 'highlighter' | 'eraser',
       color,
       size: defaultSize,
       points: [pt],
@@ -259,7 +282,21 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive || !drawCanvasRef.current) return;
+    if (!drawCanvasRef.current) return;
+
+    if (panStartRef.current && onViewportChange) {
+      e.preventDefault();
+      const w = Math.max(200, stageSize.width || containerSize.width);
+      const h = Math.max(200, stageSize.height || containerSize.height);
+      const dx = (e.clientX - panStartRef.current.x) / w;
+      const dy = (e.clientY - panStartRef.current.y) / h;
+      const nextPanX = panStartRef.current.panX + dx;
+      const nextPanY = panStartRef.current.panY + dy;
+      onViewportChange((prev) => ({ ...prev, panX: nextPanX, panY: nextPanY }));
+      return;
+    }
+
+    if (!interactive) return;
 
     if (isLaserActiveRef.current && tool === 'laser') {
       e.preventDefault();
@@ -289,13 +326,20 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   };
 
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!interactive || !drawCanvasRef.current) return;
+    if (!drawCanvasRef.current) return;
 
     try {
       drawCanvasRef.current.releasePointerCapture(e.pointerId);
     } catch {
-      // Ignore if already released
+      // Ignore
     }
+
+    if (panStartRef.current) {
+      panStartRef.current = null;
+      return;
+    }
+
+    if (!interactive) return;
 
     if (isLaserActiveRef.current) {
       isLaserActiveRef.current = false;
@@ -312,31 +356,44 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     onStrokeEnd?.(completed);
   };
 
-  const patternStyle = getPatternStyle(canvasSettings);
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!onViewportChange || !e.ctrlKey) return;
+    e.preventDefault();
+    const delta = e.deltaY < 0 ? 0.1 : -0.1;
+    onViewportChange((prev) => ({
+      ...prev,
+      zoom: Math.max(0.5, Math.min(2.5, Number((prev.zoom + delta).toFixed(2)))),
+    }));
+  };
+
+  const patternStyle = isFullSlide ? { backgroundColor: '#ffffff' } : getPatternStyle(canvasSettings);
 
   return (
     <div
       ref={containerRef}
+      onWheel={handleWheel}
       className="relative flex h-full w-full items-center justify-center overflow-hidden"
     >
       {pdf ? (
         <div
-          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10"
+          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10 transition-transform duration-75"
           style={{
             width: stageSize.width || 'auto',
             height: stageSize.height || 'auto',
+            transform: `translate(${viewport.panX * 100}%, ${viewport.panY * 100}%) scale(${viewport.zoom})`,
+            transformOrigin: 'center center',
             ...patternStyle,
           }}
         >
           {/* Centered Locked PDF/PPTX Document Layer */}
           <div
-            className={`relative transition-all ${
-              docScale < 0.99
+            className={`relative ${
+              !isFullSlide
                 ? 'rounded-md border border-dashed border-slate-400/70 shadow-lg'
                 : ''
             }`}
           >
-            {docScale < 0.99 && (
+            {!isFullSlide && (
               <div className="pointer-events-none absolute -top-6 left-0 inline-flex items-center gap-1 rounded-md bg-slate-800/85 px-2 py-0.5 text-[10px] font-semibold text-white shadow-xs">
                 <Lock className="h-2.5 w-2.5 text-amber-400" />
                 Locked
@@ -348,7 +405,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             />
           </div>
 
-          {/* Full-Stage Annotation Layer (covers locked doc + surrounding margin) */}
+          {/* Full-Stage Annotation Layer */}
           <canvas
             ref={drawCanvasRef}
             onPointerDown={handlePointerDown}
@@ -356,9 +413,11 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             onPointerUp={finishStroke}
             onPointerCancel={finishStroke}
             className={`absolute inset-0 block ${
-              interactive
-                ? 'touch-draw-surface cursor-crosshair'
-                : 'pointer-events-none'
+              tool === 'pan' || (!interactive && allowPanOnDrag)
+                ? 'touch-draw-surface cursor-grab active:cursor-grabbing'
+                : interactive
+                  ? 'touch-draw-surface cursor-crosshair'
+                  : 'pointer-events-none'
             }`}
           />
 
