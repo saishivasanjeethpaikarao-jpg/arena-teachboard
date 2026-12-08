@@ -106,7 +106,8 @@ export const HomePage: React.FC<HomePageProps> = ({
       await exportAnnotatedPdf(
         `/api/rooms/${room.code}/file`,
         fullRoom.strokesByPage || {},
-        room.fileName || `${room.title}.pdf`
+        room.fileName || `${room.title}.pdf`,
+        fullRoom.canvasSettings?.docScale ?? 0.85
       );
     } catch (err) {
       console.error(err);

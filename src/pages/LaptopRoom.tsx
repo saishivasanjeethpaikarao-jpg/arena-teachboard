@@ -62,6 +62,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     remotePresent,
     setTotalPages,
     changePage,
+    undoStroke,
+    redoStroke,
     clearPage,
     emitTogglePresent,
     updateCanvasSettings,
@@ -196,13 +198,20 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
           e.preventDefault();
           handleNextPage();
         }
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redoStroke(currentPage);
+        else undoStroke(currentPage);
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redoStroke(currentPage);
       } else if (e.key === 'Escape' && presentMode) {
         setPresentMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handlePrevPage, handleNextPage, presentMode]);
+  }, [handlePrevPage, handleNextPage, presentMode, currentPage, undoStroke, redoStroke]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
