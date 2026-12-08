@@ -4,13 +4,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Download,
   Eraser,
   FilePlus2,
+  Grid,
   Hand,
   Highlighter,
+  Maximize2,
+  Minimize2,
   Pen,
+  Redo2,
+  RotateCcw,
+  SlidersHorizontal,
   Trash2,
   Undo2,
+  X,
   ZoomIn,
   ZoomOut,
   AlertCircle,
@@ -19,9 +27,9 @@ import {
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
 import { SlideCanvas } from '../components/SlideCanvas';
 import { trackEvent } from '../lib/analytics';
-import { loadPdfDocument, type PDFDocProxy } from '../lib/pdfRenderer';
+import { exportAnnotatedPdf, loadPdfDocument, type PDFDocProxy } from '../lib/pdfRenderer';
 import { useRoomSocket } from '../lib/useRoomSocket';
-import type { StrokeTool } from '../types';
+import type { CanvasPattern, StrokeTool } from '../types';
 
 interface PhoneRoomProps {
   code: string;
@@ -43,6 +51,22 @@ const THICKNESS_OPTIONS = [
   { label: 'Bold', pen: 0.0085, highlighter: 0.04, eraser: 0.048, dot: 15 },
 ];
 
+const PATTERNS: { id: CanvasPattern; label: string }[] = [
+  { id: 'plain', label: 'Plain' },
+  { id: 'grid', label: 'Grid' },
+  { id: 'dots', label: 'Dots' },
+  { id: 'ruled', label: 'Ruled' },
+  { id: 'blackboard', label: 'Board' },
+];
+
+function hapticTap() {
+  try {
+    navigator.vibrate?.(8);
+  } catch {
+    // Ignore on unsupported browsers
+  }
+}
+
 export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   const {
     connected,
@@ -51,6 +75,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     remoteActiveStrokes,
     laserPoint,
     viewport,
+    remotePresent,
     changePage,
     emitStrokeStart,
     emitStrokePoints,
@@ -58,7 +83,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     emitLaserMove,
     emitLaserEnd,
     undoStroke,
+    redoStroke,
     clearPage,
+    emitTogglePresent,
+    updateCanvasSettings,
     updateViewport,
   } = useRoomSocket(code, 'phone');
 
@@ -67,7 +95,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   const [color, setColor] = useState<string>('#7E03FC');
   const [thicknessIdx, setThicknessIdx] = useState<number>(1);
   const [showColors, setShowColors] = useState(false);
+  const [showSlideJump, setShowSlideJump] = useState(false);
+  const [showControlsSheet, setShowControlsSheet] = useState(false);
   const [addingBlank, setAddingBlank] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const loadedFileVersionRef = useRef<number>(0);
 
@@ -104,9 +135,33 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     }
   };
 
+  const handleExportPdf = async () => {
+    if (!roomState?.hasFile || exporting) return;
+    setExporting(true);
+    try {
+      await exportAnnotatedPdf(
+        `/api/rooms/${code}/file?v=${roomState.fileVersion}`,
+        roomState.strokesByPage,
+        roomState.fileName || `${roomState.title || 'teach-board'}.pdf`,
+        roomState.canvasSettings?.docScale ?? 0.9
+      );
+      trackEvent('pdf_exported');
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const currentPage = roomState?.currentPage || 1;
   const totalPages = pdf?.numPages || roomState?.totalPages || 0;
   const pageStrokes = roomState?.strokesByPage[String(currentPage)] || [];
+  const redoCount = roomState?.redoCountByPage?.[String(currentPage)] || 0;
+  const canvasSettings = roomState?.canvasSettings || {
+    pattern: 'grid' as const,
+    spacing: 32,
+    boardColor: 'auto',
+    docScale: 0.9,
+    layoutMode: 'single' as const,
+  };
 
   const activeRemoteList = Object.values(remoteActiveStrokes)
     .filter((entry) => entry.page === currentPage)
@@ -129,8 +184,8 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
         <h2 className="font-display mt-3 text-lg font-bold">Room Not Found</h2>
         <p className="mt-1 text-sm text-slate-400">{error}</p>
         <button
-          onClick={() => onNavigate('/')}
-          className="mt-5 rounded-xl bg-[#7E03FC] px-5 py-3 text-sm font-semibold text-white"
+          onClick={() => onNavigate('/join')}
+          className="mt-5 min-h-[44px] rounded-xl bg-[#7E03FC] px-5 py-3 text-sm font-semibold text-white"
         >
           Enter Another Code
         </button>
@@ -140,89 +195,113 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
 
   return (
     <div className="touch-draw-surface flex h-[100dvh] flex-col overflow-hidden bg-slate-950 text-white">
-      {/* Compact Top Bar */}
-      <header className="flex shrink-0 items-center justify-between border-b border-white/10 bg-slate-900/90 px-3 py-2 backdrop-blur-md">
+      {/* Accessible Top Bar */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-white/10 bg-slate-900/95 px-2.5 py-2 backdrop-blur-md">
         <div className="flex items-center gap-2">
           <span
-            className={`h-2.5 w-2.5 rounded-full ${
-              connected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+            className={`inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-[10px] font-semibold ${
+              connected
+                ? 'bg-emerald-500/15 text-emerald-300'
+                : 'bg-amber-500/15 text-amber-300'
             }`}
-          />
-          <span className="font-mono-code text-xs font-bold tracking-wider text-white">
-            {code}
+            aria-live="polite"
+          >
+            <span
+              className={`h-2 w-2 rounded-full ${
+                connected ? 'bg-emerald-400' : 'bg-amber-400 animate-pulse'
+              }`}
+            />
+            <span className="font-mono-code tracking-wider text-white">{code}</span>
           </span>
         </div>
 
+        {/* Slide Navigation + Tap-to-Jump */}
         {totalPages > 0 && (
-          <div className="flex items-center gap-1 rounded-full bg-white/10 p-1">
+          <div className="flex items-center gap-0.5 rounded-full bg-white/10 p-0.5">
             <button
-              onClick={() => currentPage > 1 && changePage(currentPage - 1)}
+              onClick={() => {
+                if (currentPage > 1) {
+                  hapticTap();
+                  changePage(currentPage - 1);
+                }
+              }}
               disabled={currentPage <= 1}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-white active:bg-white/20 disabled:opacity-30"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-white active:bg-white/20 disabled:opacity-30"
               aria-label="Previous slide"
             >
-              <ChevronLeft className="h-4 w-4" />
+              <ChevronLeft className="h-5 w-5" />
             </button>
-            <span className="font-mono-code min-w-[50px] text-center text-xs font-semibold">
-              {currentPage}/{totalPages}
-            </span>
+
             <button
-              onClick={() => currentPage < totalPages && changePage(currentPage + 1)}
+              onClick={() => {
+                hapticTap();
+                setShowSlideJump((v) => !v);
+              }}
+              className="font-mono-code min-w-[56px] rounded-full px-2 py-1.5 text-center text-xs font-bold active:bg-white/15"
+              aria-label={`Jump to slide, currently ${currentPage} of ${totalPages}`}
+            >
+              {currentPage}/{totalPages}
+            </button>
+
+            <button
+              onClick={() => {
+                if (currentPage < totalPages) {
+                  hapticTap();
+                  changePage(currentPage + 1);
+                }
+              }}
               disabled={currentPage >= totalPages}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-white active:bg-white/20 disabled:opacity-30"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-white active:bg-white/20 disabled:opacity-30"
               aria-label="Next slide"
             >
-              <ChevronRight className="h-4 w-4" />
+              <ChevronRight className="h-5 w-5" />
             </button>
           </div>
         )}
 
+        {/* Quick Zoom & More Controls */}
         <div className="flex items-center gap-1">
           <button
-            onClick={() =>
+            onClick={() => {
+              hapticTap();
               updateViewport((prev) => ({
                 ...prev,
                 zoom: Math.max(0.5, Number((prev.zoom - 0.2).toFixed(2))),
-              }))
-            }
-            className="flex h-9 w-8 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
-            title="Zoom out (synced)"
+              }));
+            }}
+            className="flex h-10 w-9 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
+            aria-label="Zoom out slide"
           >
             <ZoomOut className="h-4 w-4" />
           </button>
           <button
-            onClick={() =>
+            onClick={() => {
+              hapticTap();
               updateViewport((prev) => ({
                 ...prev,
                 zoom: Math.min(2.5, Number((prev.zoom + 0.2).toFixed(2))),
-              }))
-            }
-            className="flex h-9 w-8 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
-            title="Zoom in (synced)"
+              }));
+            }}
+            className="flex h-10 w-9 items-center justify-center rounded-lg text-slate-300 active:bg-white/10"
+            aria-label="Zoom in slide"
           >
             <ZoomIn className="h-4 w-4" />
           </button>
           <button
-            onClick={handleAddBlankSlide}
-            disabled={addingBlank}
-            className="flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 active:bg-white/10 disabled:opacity-40"
-            title="Add blank whiteboard slide"
+            onClick={() => {
+              hapticTap();
+              setShowControlsSheet(true);
+            }}
+            className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/10 text-white active:bg-white/20"
+            aria-label="Open teacher controls"
           >
-            <FilePlus2 className="h-4 w-4" />
-          </button>
-          <button
-            onClick={() => clearPage(currentPage)}
-            disabled={pageStrokes.length === 0}
-            className="flex h-9 items-center gap-1 rounded-lg px-2 text-xs font-medium text-slate-300 active:bg-white/10 disabled:opacity-30"
-            title="Clear drawings on this slide"
-          >
-            <Trash2 className="h-4 w-4" />
+            <SlidersHorizontal className="h-4 w-4" />
           </button>
         </div>
       </header>
 
       {/* Full-Screen Slide Drawing Area */}
-      <main className="relative flex flex-1 items-center justify-center overflow-hidden p-2">
+      <main className="relative flex flex-1 items-center justify-center overflow-hidden p-1.5 sm:p-2">
         {!roomState?.hasFile ? (
           <div className="flex flex-col items-center px-6 text-center">
             <Loader2 className="h-8 w-8 animate-spin text-[#7E03FC]" />
@@ -235,20 +314,20 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             <button
               onClick={handleAddBlankSlide}
               disabled={addingBlank}
-              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-[#7E03FC] px-4 py-2.5 text-xs font-semibold text-white"
+              className="mt-5 inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-[#7E03FC] px-4 py-2.5 text-xs font-semibold text-white"
             >
               <FilePlus2 className="h-4 w-4" />
               Start Blank Whiteboard
             </button>
           </div>
-        ) : roomState?.canvasSettings?.layoutMode === 'continuous' && pdf ? (
+        ) : canvasSettings.layoutMode === 'continuous' && pdf ? (
           <ContinuousCanvas
             pdf={pdf}
             totalPages={totalPages}
             currentPage={currentPage}
             strokesByPage={roomState.strokesByPage}
             remoteActiveStrokes={remoteActiveStrokes}
-            canvasSettings={roomState.canvasSettings}
+            canvasSettings={canvasSettings}
             viewport={viewport}
             laserPoint={laserPoint}
             interactive={true}
@@ -273,7 +352,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             pageNumber={currentPage}
             strokes={pageStrokes}
             remoteActiveStrokes={activeRemoteList}
-            canvasSettings={roomState?.canvasSettings}
+            canvasSettings={canvasSettings}
             viewport={viewport}
             laserPoint={activeLaser}
             interactive={true}
@@ -294,6 +373,56 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
           />
         )}
 
+        {/* Slide Jump Grid Popover */}
+        <AnimatePresence>
+          {showSlideJump && totalPages > 0 && (
+            <motion.div
+              initial={{ opacity: 0, y: -10 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -10 }}
+              className="absolute top-2 left-1/2 z-30 w-[92%] max-w-sm -translate-x-1/2 rounded-2xl border border-white/15 bg-slate-900/95 p-4 shadow-2xl backdrop-blur-md"
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                  Jump to Slide ({totalPages})
+                </span>
+                <button
+                  onClick={() => setShowSlideJump(false)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 active:bg-white/10"
+                  aria-label="Close slide jump"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid max-h-56 grid-cols-5 gap-2 overflow-y-auto">
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => {
+                  const hasInk = (roomState?.strokesByPage[String(num)]?.length || 0) > 0;
+                  return (
+                    <button
+                      key={num}
+                      onClick={() => {
+                        hapticTap();
+                        changePage(num);
+                        setShowSlideJump(false);
+                      }}
+                      className={`relative flex h-11 items-center justify-center rounded-xl text-xs font-bold transition active:scale-95 ${
+                        num === currentPage
+                          ? 'bg-[#7E03FC] text-white'
+                          : 'bg-white/10 text-slate-200'
+                      }`}
+                    >
+                      {num}
+                      {hasInk && (
+                        <span className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         {/* Color & Thickness Popover */}
         <AnimatePresence>
           {showColors && (
@@ -309,12 +438,15 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                   <button
                     key={swatch.value}
                     onClick={() => {
+                      hapticTap();
                       setColor(swatch.value);
-                      if (tool === 'eraser' || tool === 'laser') setTool('pen');
+                      if (tool === 'eraser' || tool === 'laser' || tool === 'pan') {
+                        setTool('pen');
+                      }
                       setShowColors(false);
                     }}
                     aria-label={swatch.name}
-                    className={`h-9 w-9 rounded-full border-2 transition active:scale-90 ${
+                    className={`h-10 w-10 rounded-full border-2 transition active:scale-90 ${
                       color === swatch.value
                         ? 'scale-110 border-white ring-2 ring-[#7E03FC]'
                         : 'border-white/25'
@@ -331,10 +463,11 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                     <button
                       key={opt.label}
                       onClick={() => {
+                        hapticTap();
                         setThicknessIdx(idx);
                         setShowColors(false);
                       }}
-                      className={`flex h-9 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition ${
+                      className={`flex h-10 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
                         thicknessIdx === idx
                           ? 'bg-[#7E03FC] text-white'
                           : 'bg-white/10 text-slate-300'
@@ -354,105 +487,291 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
         </AnimatePresence>
       </main>
 
-      {/* Mobile-First Bottom Drawing Toolbar (big touch targets) */}
-      <footer className="shrink-0 border-t border-white/10 bg-slate-900/95 px-2 py-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] backdrop-blur-md">
-        <div className="mx-auto flex max-w-md items-center justify-around gap-1">
-          <button
-            onClick={() => {
-              setTool('pen');
-              setShowColors(false);
-            }}
-            className={`flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 transition active:scale-95 ${
-              tool === 'pen'
-                ? 'bg-[#7E03FC] text-white shadow-lg shadow-[#7E03FC]/30'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Pen className="h-5 w-5" />
-            <span className="mt-0.5 text-[10px] font-medium">Pen</span>
-          </button>
+      {/* Mobile-First Accessible Drawing Toolbar (48px+ targets) */}
+      <footer className="shrink-0 border-t border-white/10 bg-slate-900/95 px-1.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] backdrop-blur-md">
+        <div className="mx-auto flex max-w-lg items-center justify-around gap-0.5 overflow-x-auto">
+          {[
+            { id: 'pen' as StrokeTool, label: 'Pen', icon: Pen, activeBg: 'bg-[#7E03FC]' },
+            {
+              id: 'highlighter' as StrokeTool,
+              label: 'Mark',
+              icon: Highlighter,
+              activeBg: 'bg-[#7E03FC]',
+            },
+            {
+              id: 'laser' as StrokeTool,
+              label: 'Laser',
+              icon: Crosshair,
+              activeBg: 'bg-red-600',
+            },
+            { id: 'pan' as StrokeTool, label: 'Move', icon: Hand, activeBg: 'bg-[#7E03FC]' },
+            {
+              id: 'eraser' as StrokeTool,
+              label: 'Erase',
+              icon: Eraser,
+              activeBg: 'bg-[#7E03FC]',
+            },
+          ].map((item) => {
+            const active = tool === item.id;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.id}
+                onClick={() => {
+                  hapticTap();
+                  setTool(item.id);
+                  setShowColors(false);
+                }}
+                aria-label={item.label}
+                aria-pressed={active}
+                className={`flex h-12 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl px-1 transition active:scale-95 ${
+                  active ? `${item.activeBg} text-white shadow-lg` : 'text-slate-300'
+                }`}
+              >
+                <Icon className="h-4 w-4 sm:h-5 sm:w-5" />
+                <span className="mt-0.5 text-[10px] font-medium">{item.label}</span>
+              </button>
+            );
+          })}
 
           <button
             onClick={() => {
-              setTool('highlighter');
-              setShowColors(false);
+              hapticTap();
+              setShowColors((v) => !v);
             }}
-            className={`flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 transition active:scale-95 ${
-              tool === 'highlighter'
-                ? 'bg-[#7E03FC] text-white shadow-lg shadow-[#7E03FC]/30'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Highlighter className="h-5 w-5" />
-            <span className="mt-0.5 text-[10px] font-medium">Highlight</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setTool('laser');
-              setShowColors(false);
-            }}
-            className={`flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 transition active:scale-95 ${
-              tool === 'laser'
-                ? 'bg-red-600 text-white shadow-lg shadow-red-600/30'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Crosshair className="h-5 w-5" />
-            <span className="mt-0.5 text-[10px] font-medium">Laser</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setTool('pan');
-              setShowColors(false);
-            }}
-            className={`flex h-12 min-w-[44px] flex-col items-center justify-center rounded-xl px-1.5 transition active:scale-95 ${
-              tool === 'pan'
-                ? 'bg-[#7E03FC] text-white shadow-lg shadow-[#7E03FC]/30'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Hand className="h-5 w-5" />
-            <span className="mt-0.5 text-[10px] font-medium">Move</span>
-          </button>
-
-          <button
-            onClick={() => {
-              setTool('eraser');
-              setShowColors(false);
-            }}
-            className={`flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 transition active:scale-95 ${
-              tool === 'eraser'
-                ? 'bg-[#7E03FC] text-white shadow-lg shadow-[#7E03FC]/30'
-                : 'text-slate-300 hover:bg-white/10'
-            }`}
-          >
-            <Eraser className="h-5 w-5" />
-            <span className="mt-0.5 text-[10px] font-medium">Eraser</span>
-          </button>
-
-          <button
-            onClick={() => setShowColors((v) => !v)}
-            className="flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 text-slate-300 transition active:scale-95 hover:bg-white/10"
+            aria-label="Color and stroke size"
+            aria-expanded={showColors}
+            className="flex h-12 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95"
           >
             <span
-              className="h-5 w-5 rounded-full border-2 border-white shadow-xs"
+              className="h-4 w-4 rounded-full border-2 border-white shadow-xs sm:h-5 sm:w-5"
               style={{ backgroundColor: color }}
             />
             <span className="mt-0.5 text-[10px] font-medium">Style</span>
           </button>
 
           <button
-            onClick={() => undoStroke(currentPage)}
+            onClick={() => {
+              hapticTap();
+              undoStroke(currentPage);
+            }}
             disabled={pageStrokes.length === 0}
-            className="flex h-12 min-w-[48px] flex-col items-center justify-center rounded-xl px-2 text-slate-300 transition active:scale-95 hover:bg-white/10 disabled:opacity-30"
+            aria-label="Undo last stroke"
+            className="flex h-12 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
           >
-            <Undo2 className="h-5 w-5" />
+            <Undo2 className="h-4 w-4 sm:h-5 sm:w-5" />
             <span className="mt-0.5 text-[10px] font-medium">Undo</span>
+          </button>
+
+          <button
+            onClick={() => {
+              hapticTap();
+              redoStroke(currentPage);
+            }}
+            disabled={redoCount === 0}
+            aria-label="Redo stroke"
+            className="flex h-12 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
+          >
+            <Redo2 className="h-4 w-4 sm:h-5 sm:w-5" />
+            <span className="mt-0.5 text-[10px] font-medium">Redo</span>
           </button>
         </div>
       </footer>
+
+      {/* Mobile Teacher Controls Bottom Sheet */}
+      <AnimatePresence>
+        {showControlsSheet && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-end bg-black/60 backdrop-blur-xs"
+            onClick={() => setShowControlsSheet(false)}
+          >
+            <motion.div
+              initial={{ y: '100%' }}
+              animate={{ y: 0 }}
+              exit={{ y: '100%' }}
+              transition={{ type: 'spring', damping: 28, stiffness: 320 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full rounded-t-3xl border-t border-white/15 bg-slate-900 p-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] text-white"
+            >
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="font-display text-base font-bold">Mobile Teacher Controls</h2>
+                <button
+                  onClick={() => setShowControlsSheet(false)}
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-white/10"
+                  aria-label="Close controls"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              {/* Remote Present Mode + Blank Slide + Clear + Export */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  onClick={() => {
+                    hapticTap();
+                    emitTogglePresent(!remotePresent);
+                    setShowControlsSheet(false);
+                  }}
+                  className={`flex min-h-[48px] items-center justify-center gap-2 rounded-xl px-3 text-xs font-semibold ${
+                    remotePresent ? 'bg-[#7E03FC] text-white' : 'bg-white/10 text-white'
+                  }`}
+                >
+                  {remotePresent ? (
+                    <>
+                      <Minimize2 className="h-4 w-4" />
+                      Exit Laptop Present
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="h-4 w-4" />
+                      Present on Laptop
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => {
+                    hapticTap();
+                    handleAddBlankSlide();
+                    setShowControlsSheet(false);
+                  }}
+                  disabled={addingBlank}
+                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white"
+                >
+                  <FilePlus2 className="h-4 w-4" />
+                  + Blank Slide
+                </button>
+
+                <button
+                  onClick={() => {
+                    hapticTap();
+                    clearPage(currentPage);
+                    setShowControlsSheet(false);
+                  }}
+                  disabled={pageStrokes.length === 0}
+                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-red-500/20 px-3 text-xs font-semibold text-red-300 disabled:opacity-40"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  Clear This Slide
+                </button>
+
+                <button
+                  onClick={() => {
+                    hapticTap();
+                    handleExportPdf();
+                  }}
+                  disabled={!roomState?.hasFile || exporting}
+                  className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-emerald-500/20 px-3 text-xs font-semibold text-emerald-300 disabled:opacity-40"
+                >
+                  <Download className="h-4 w-4" />
+                  {exporting ? 'Exporting...' : 'Download PDF'}
+                </button>
+              </div>
+
+              {/* View Mode Controls */}
+              <div className="mt-4 space-y-3 rounded-2xl bg-white/5 p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Slide Fit</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => updateCanvasSettings({ docScale: 1 })}
+                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
+                        canvasSettings.docScale >= 0.99
+                          ? 'bg-[#7E03FC] text-white'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      Full Slide
+                    </button>
+                    <button
+                      onClick={() => updateCanvasSettings({ docScale: 0.78 })}
+                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
+                        canvasSettings.docScale < 0.99
+                          ? 'bg-[#7E03FC] text-white'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      On Canvas
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-slate-300">Page Flow</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
+                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
+                        (canvasSettings.layoutMode || 'single') === 'single'
+                          ? 'bg-[#7E03FC] text-white'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      1-by-1
+                    </button>
+                    <button
+                      onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
+                      className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
+                        canvasSettings.layoutMode === 'continuous'
+                          ? 'bg-[#7E03FC] text-white'
+                          : 'bg-white/10 text-slate-300'
+                      }`}
+                    >
+                      All Pages
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-slate-300">
+                    <Grid className="h-3.5 w-3.5" />
+                    Canvas Pattern
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {PATTERNS.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() =>
+                          updateCanvasSettings({
+                            pattern: p.id,
+                            ...(p.id === 'blackboard'
+                              ? { boardColor: '#162822' }
+                              : canvasSettings.boardColor === '#162822'
+                                ? { boardColor: 'auto' }
+                                : {}),
+                          })
+                        }
+                        className={`min-h-[36px] rounded-lg text-[11px] font-semibold ${
+                          canvasSettings.pattern === p.id
+                            ? 'bg-[#7E03FC] text-white'
+                            : 'bg-white/10 text-slate-300'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => {
+                    hapticTap();
+                    updateViewport({ zoom: 1, panX: 0, panY: 0 });
+                    setShowControlsSheet(false);
+                  }}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-white/10 text-xs font-semibold text-slate-200"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Reset Zoom &amp; Position ({Math.round(viewport.zoom * 100)}%)
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

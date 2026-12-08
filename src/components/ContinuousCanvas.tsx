@@ -9,6 +9,7 @@ interface LazySlideItemProps {
   pageNum: number;
   totalPages: number;
   isCurrent: boolean;
+  registerRef: (pageNum: number, el: HTMLDivElement | null) => void;
   pageStrokes: Stroke[];
   activeRemote: Stroke[];
   canvasSettings: CanvasSettings;
@@ -33,6 +34,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
   pageNum,
   totalPages,
   isCurrent,
+  registerRef,
   pageStrokes,
   activeRemote,
   canvasSettings,
@@ -71,7 +73,10 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
 
   return (
     <div
-      ref={hostRef}
+      ref={(el) => {
+        hostRef.current = el;
+        registerRef(pageNum, el);
+      }}
       onClick={() => onSelectPage?.(pageNum)}
       className={`group relative rounded-xl transition ${
         isCurrent ? 'ring-2 ring-[#7E03FC]/50' : ''
@@ -176,6 +181,22 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
   onLaserEnd,
   onViewportChange,
 }) => {
+  const slideRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const lastScrolledPageRef = useRef<number>(currentPage);
+
+  useEffect(() => {
+    if (lastScrolledPageRef.current === currentPage) return;
+    lastScrolledPageRef.current = currentPage;
+    const target = slideRefs.current[currentPage];
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [currentPage]);
+
+  const registerRef = (pageNum: number, el: HTMLDivElement | null) => {
+    slideRefs.current[pageNum] = el;
+  };
+
   const s = Math.max(16, Math.min(64, canvasSettings.spacing || 32));
   const isDark =
     canvasSettings.pattern === 'blackboard' ||
@@ -233,6 +254,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
               pageNum={pageNum}
               totalPages={totalPages}
               isCurrent={pageNum === currentPage}
+              registerRef={registerRef}
               pageStrokes={pageStrokes}
               activeRemote={activeRemote}
               canvasSettings={canvasSettings}

@@ -58,9 +58,11 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     remoteActiveStrokes,
     laserPoint,
     viewport,
+    remotePresent,
     setTotalPages,
     changePage,
     clearPage,
+    emitTogglePresent,
     updateCanvasSettings,
     updateViewport,
   } = useRoomSocket(code, 'laptop');
@@ -187,8 +189,23 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, [presentMode]);
 
+  // Sync remote Present toggle triggered from Phone
+  useEffect(() => {
+    if (remotePresent === null) return;
+    if (remotePresent && !presentMode) {
+      setPresentMode(true);
+      document.documentElement.requestFullscreen().catch(() => {});
+    } else if (!remotePresent && presentMode) {
+      setPresentMode(false);
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    }
+  }, [remotePresent, presentMode]);
+
   const togglePresentMode = async () => {
     if (!presentMode) {
+      emitTogglePresent(true);
       setPresentMode(true);
       try {
         await document.documentElement.requestFullscreen();
@@ -196,6 +213,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         // Fullscreen may be blocked in embedded previews
       }
     } else {
+      emitTogglePresent(false);
       setPresentMode(false);
       if (document.fullscreenElement) {
         await document.exitFullscreen().catch(() => {});

@@ -119,6 +119,9 @@ function serializeRoom(room) {
     totalPages: room.totalPages,
     currentPage: room.currentPage,
     strokesByPage: room.strokesByPage,
+    redoCountByPage: Object.fromEntries(
+      Object.entries(room.redoByPage || {}).map(([k, v]) => [k, v.length])
+    ),
     canvasSettings: room.canvasSettings,
     viewport: room.viewport || { zoom: 1, panX: 0, panY: 0 },
     presence: getPresence(room),
@@ -498,11 +501,8 @@ app.post('/api/rooms/:code/upload', upload.single('file'), async (req, res) => {
   res.json(state);
 });
 
-// Add a blank whiteboard slide to the room (requires signed-in teacher)
+// Add a blank whiteboard slide to the room (works from both laptop and connected phone)
 app.post('/api/rooms/:code/blank-page', async (req, res) => {
-  if (!req.user) {
-    return res.status(401).json({ error: 'Sign in with Google to add slides.' });
-  }
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
@@ -601,6 +601,19 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
   }
 });
 
+// Change current slide via HTTP (guarantees slide sync even during socket reconnects)
+app.post('/api/rooms/:code/page', async (req, res) => {
+  const room = await getRoom(req.params.code);
+  if (!room) {
+    return res.status(404).json({ error: 'Room not found' });
+  }
+  const nextPage = Math.max(1, Number(req.body?.page) || 1);
+  room.currentPage = room.totalPages > 0 ? Math.min(nextPage, room.totalPages) : nextPage;
+  scheduleRoomSave(room);
+  io.to(room.code).emit('page-changed', { page: room.currentPage });
+  res.json({ page: room.currentPage });
+});
+
 // Serve the uploaded PDF for a room (supports Range requests for fast multi-page streaming)
 app.get('/api/rooms/:code/file', async (req, res) => {
   const room = await getRoom(req.params.code);
@@ -691,9 +704,18 @@ io.on('connection', (socket) => {
     }
     if (!room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
       room.strokesByPage[pageKey].push(stroke);
+      if (room.redoByPage && room.redoByPage[pageKey]) {
+        room.redoByPage[pageKey] = [];
+      }
       scheduleRoomSave(room);
     }
     socket.to(room.code).emit('stroke-end', { page, stroke });
+  });
+
+  socket.on('toggle-present', async ({ code, present }) => {
+    const room = await getRoom(code);
+    if (!room) return;
+    io.to(room.code).emit('present-toggled', { present: Boolean(present) });
   });
 
   socket.on('laser-move', async ({ code, page, point }) => {
@@ -735,11 +757,37 @@ io.on('connection', (socket) => {
     const pageKey = String(page);
     const list = room.strokesByPage[pageKey] || [];
     if (list.length > 0) {
-      list.pop();
+      const removed = list.pop();
+      room.strokesByPage[pageKey] = list;
+      if (!room.redoByPage) room.redoByPage = {};
+      if (!room.redoByPage[pageKey]) room.redoByPage[pageKey] = [];
+      room.redoByPage[pageKey].push(removed);
+      scheduleRoomSave(room);
+    }
+    io.to(room.code).emit('strokes-replaced', {
+      page,
+      strokes: list,
+      redoCount: room.redoByPage?.[pageKey]?.length || 0,
+    });
+  });
+
+  socket.on('redo-stroke', async ({ code, page }) => {
+    const room = await getRoom(code);
+    if (!room) return;
+    const pageKey = String(page);
+    const redoList = room.redoByPage?.[pageKey] || [];
+    const list = room.strokesByPage[pageKey] || [];
+    if (redoList.length > 0) {
+      const restored = redoList.pop();
+      list.push(restored);
       room.strokesByPage[pageKey] = list;
       scheduleRoomSave(room);
     }
-    io.to(room.code).emit('strokes-replaced', { page, strokes: list });
+    io.to(room.code).emit('strokes-replaced', {
+      page,
+      strokes: list,
+      redoCount: redoList.length,
+    });
   });
 
   socket.on('clear-page', async ({ code, page }) => {
@@ -747,8 +795,9 @@ io.on('connection', (socket) => {
     if (!room) return;
     const pageKey = String(page);
     room.strokesByPage[pageKey] = [];
+    if (room.redoByPage) room.redoByPage[pageKey] = [];
     scheduleRoomSave(room);
-    io.to(room.code).emit('strokes-replaced', { page, strokes: [] });
+    io.to(room.code).emit('strokes-replaced', { page, strokes: [], redoCount: 0 });
   });
 
   socket.on('disconnect', () => {

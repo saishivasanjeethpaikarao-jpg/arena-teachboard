@@ -10,6 +10,7 @@ import type {
 } from '../types';
 
 export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
+  const roomCode = String(code || '').toUpperCase();
   const socketRef = useRef<Socket | null>(null);
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -25,13 +26,14 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     panX: 0,
     panY: 0,
   });
+  const [remotePresent, setRemotePresent] = useState<boolean | null>(null);
 
   useEffect(() => {
     let cancelled = false;
 
-    // Immediately hydrate room state via HTTP so PDF loading starts without waiting for WS upgrade
-    fetch(`/api/rooms/${code}`)
-      .then(async (res) => {
+    const hydrateViaHttp = async () => {
+      try {
+        const res = await fetch(`/api/rooms/${roomCode}`);
         if (!res.ok) {
           if (res.status === 404 && !cancelled) {
             setError('Room not found. Check the room code and try again.');
@@ -40,11 +42,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         }
         const data: RoomState = await res.json();
         if (!cancelled) {
-          setRoomState((prev) => prev || data);
+          setRoomState(data);
           if (data.viewport) setViewport(data.viewport);
         }
-      })
-      .catch(() => {});
+      } catch {
+        // Ignore transient offline error
+      }
+    };
+
+    hydrateViaHttp();
 
     // Use polling-first transport so mobile networks + Cloudflare/Render proxies connect reliably, then upgrade to WS
     const socket = io({
@@ -55,10 +61,17 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     });
     socketRef.current = socket;
 
+    // Fallback HTTP reconciliation if socket disconnects or stalls
+    const fallbackTimer = window.setInterval(() => {
+      if (!socket.connected) {
+        hydrateViaHttp();
+      }
+    }, 3000);
+
     socket.on('connect', () => {
       setConnected(true);
       setError(null);
-      socket.emit('join-room', { code, role });
+      socket.emit('join-room', { code: roomCode, role });
     });
 
     socket.on('disconnect', () => {
@@ -92,6 +105,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('presence-update', (presence: RoomPresence) => {
       setRoomState((prev) => (prev ? { ...prev, presence } : prev));
+    });
+
+    socket.on('present-toggled', ({ present }: { present: boolean }) => {
+      setRemotePresent(present);
     });
 
     socket.on('stroke-start', ({ page, stroke }: { page: number; stroke: Stroke }) => {
@@ -139,6 +156,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
             ...prev.strokesByPage,
             [pageKey]: [...existing, stroke],
           },
+          redoCountByPage: {
+            ...(prev.redoCountByPage || {}),
+            [pageKey]: 0,
+          },
         };
       });
     });
@@ -164,7 +185,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on(
       'strokes-replaced',
-      ({ page, strokes }: { page: number; strokes: Stroke[] }) => {
+      ({
+        page,
+        strokes,
+        redoCount,
+      }: {
+        page: number;
+        strokes: Stroke[];
+        redoCount?: number;
+      }) => {
         setRemoteActiveStrokes((prev) => {
           const next: Record<string, { page: number; stroke: Stroke }> = {};
           for (const [id, entry] of Object.entries(prev)) {
@@ -180,6 +209,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
               ...prev.strokesByPage,
               [String(page)]: strokes,
             },
+            redoCountByPage: {
+              ...(prev.redoCountByPage || {}),
+              [String(page)]: redoCount ?? prev.redoCountByPage?.[String(page)] ?? 0,
+            },
           };
         });
       }
@@ -187,38 +220,52 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     return () => {
       cancelled = true;
+      window.clearInterval(fallbackTimer);
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [code, role]);
+  }, [roomCode, role]);
 
   const setTotalPages = useCallback(
     (totalPages: number) => {
-      socketRef.current?.emit('set-total-pages', { code, totalPages });
+      socketRef.current?.emit('set-total-pages', { code: roomCode, totalPages });
     },
-    [code]
+    [roomCode]
   );
 
   const changePage = useCallback(
     (page: number) => {
       setRoomState((prev) => (prev ? { ...prev, currentPage: page } : prev));
-      socketRef.current?.emit('change-page', { code, page });
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('change-page', { code: roomCode, page });
+      } else {
+        fetch(`/api/rooms/${roomCode}/page`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ page }),
+        }).catch(() => {});
+      }
     },
-    [code]
+    [roomCode]
   );
 
   const emitStrokeStart = useCallback(
     (page: number, stroke: Stroke) => {
-      socketRef.current?.emit('stroke-start', { code, page, stroke });
+      socketRef.current?.emit('stroke-start', { code: roomCode, page, stroke });
     },
-    [code]
+    [roomCode]
   );
 
   const emitStrokePoints = useCallback(
     (page: number, strokeId: string, points: Point[]) => {
-      socketRef.current?.emit('stroke-points', { code, page, strokeId, points });
+      socketRef.current?.emit('stroke-points', {
+        code: roomCode,
+        page,
+        strokeId,
+        points,
+      });
     },
-    [code]
+    [roomCode]
   );
 
   const emitStrokeEnd = useCallback(
@@ -234,38 +281,57 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
             ...prev.strokesByPage,
             [pageKey]: [...existing, stroke],
           },
+          redoCountByPage: {
+            ...(prev.redoCountByPage || {}),
+            [pageKey]: 0,
+          },
         };
       });
-      socketRef.current?.emit('stroke-end', { code, page, stroke });
+      socketRef.current?.emit('stroke-end', { code: roomCode, page, stroke });
     },
-    [code]
+    [roomCode]
   );
 
   const emitLaserMove = useCallback(
     (page: number, point: Point) => {
       setLaserPoint({ page, point });
-      socketRef.current?.emit('laser-move', { code, page, point });
+      socketRef.current?.emit('laser-move', { code: roomCode, page, point });
     },
-    [code]
+    [roomCode]
   );
 
   const emitLaserEnd = useCallback(() => {
     setLaserPoint(null);
-    socketRef.current?.emit('laser-end', { code });
-  }, [code]);
+    socketRef.current?.emit('laser-end', { code: roomCode });
+  }, [roomCode]);
 
   const undoStroke = useCallback(
     (page: number) => {
-      socketRef.current?.emit('undo-stroke', { code, page });
+      socketRef.current?.emit('undo-stroke', { code: roomCode, page });
     },
-    [code]
+    [roomCode]
+  );
+
+  const redoStroke = useCallback(
+    (page: number) => {
+      socketRef.current?.emit('redo-stroke', { code: roomCode, page });
+    },
+    [roomCode]
   );
 
   const clearPage = useCallback(
     (page: number) => {
-      socketRef.current?.emit('clear-page', { code, page });
+      socketRef.current?.emit('clear-page', { code: roomCode, page });
     },
-    [code]
+    [roomCode]
+  );
+
+  const emitTogglePresent = useCallback(
+    (present: boolean) => {
+      setRemotePresent(present);
+      socketRef.current?.emit('toggle-present', { code: roomCode, present });
+    },
+    [roomCode]
   );
 
   const updateCanvasSettings = useCallback(
@@ -287,11 +353,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
           : prev
       );
       socketRef.current?.emit('update-canvas-settings', {
-        code,
+        code: roomCode,
         canvasSettings: partial,
       });
     },
-    [code]
+    [roomCode]
   );
 
   const updateViewport = useCallback(
@@ -304,11 +370,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
           panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
           panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
         };
-        socketRef.current?.emit('viewport-update', { code, viewport: clamped });
+        socketRef.current?.emit('viewport-update', { code: roomCode, viewport: clamped });
         return clamped;
       });
     },
-    [code]
+    [roomCode]
   );
 
   return {
@@ -319,6 +385,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     remoteActiveStrokes,
     laserPoint,
     viewport,
+    remotePresent,
     setTotalPages,
     changePage,
     emitStrokeStart,
@@ -327,7 +394,9 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     emitLaserMove,
     emitLaserEnd,
     undoStroke,
+    redoStroke,
     clearPage,
+    emitTogglePresent,
     updateCanvasSettings,
     updateViewport,
   };

@@ -50,6 +50,7 @@ export interface RoomState {
   totalPages: number;
   currentPage: number;
   strokesByPage: Record<string, Stroke[]>;
+  redoCountByPage?: Record<string, number>;
   canvasSettings?: CanvasSettings;
   viewport?: ViewportState;
   presence: RoomPresence;
