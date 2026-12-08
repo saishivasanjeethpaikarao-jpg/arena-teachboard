@@ -25,6 +25,7 @@ import {
   Settings,
   Smartphone,
   Square,
+  Timer,
   Trash2,
   UploadCloud,
   Video,
@@ -71,10 +72,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     pattern: 'grid' as const,
     spacing: 32,
     boardColor: 'auto',
-    docScale: 0.9,
-    layoutMode: 'single' as const,
+    docScale: 0.85,
+    layoutMode: 'continuous' as const,
   };
-  const layoutMode = canvasSettings.layoutMode || 'single';
+  const layoutMode = canvasSettings.layoutMode || 'continuous';
 
   const [pdf, setPdf] = useState<PDFDocProxy | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -99,6 +100,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+
+  // Classroom timer & inline title editing
+  const [timerSeconds, setTimerSeconds] = useState(0);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const loadedFileVersionRef = useRef<number>(0);
@@ -147,6 +154,24 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(id);
   }, [recording]);
+
+  // Classroom stopwatch / timer
+  useEffect(() => {
+    if (!timerRunning) return;
+    const id = window.setInterval(() => setTimerSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [timerRunning]);
+
+  const handleSaveTitle = async () => {
+    setEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === roomState?.title) return;
+    await fetch(`/api/rooms/${code}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: trimmed }),
+    }).catch(() => {});
+  };
 
   const currentPage = roomState?.currentPage || 1;
   const totalPages = pdf?.numPages || roomState?.totalPages || 0;
@@ -472,6 +497,32 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               </span>
             </div>
 
+            {editingTitle ? (
+              <input
+                type="text"
+                autoFocus
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                onBlur={handleSaveTitle}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveTitle();
+                  if (e.key === 'Escape') setEditingTitle(false);
+                }}
+                className="hidden max-w-[180px] rounded-lg border border-[#7E03FC] bg-white px-2.5 py-1 text-xs font-semibold text-slate-800 outline-none xl:block"
+              />
+            ) : (
+              <button
+                onClick={() => {
+                  setTitleDraft(roomState?.title || 'Untitled Lesson');
+                  setEditingTitle(true);
+                }}
+                className="hidden max-w-[180px] cursor-pointer truncate rounded-lg px-2 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 xl:block"
+                title="Click to rename lesson"
+              >
+                {roomState?.title || 'Untitled Lesson'}
+              </button>
+            )}
+
             <div
               className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium md:flex ${
                 phoneCount > 0
@@ -573,6 +624,31 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             >
               <Download className="h-3.5 w-3.5" />
               {exporting ? 'Exporting...' : 'Download PDF'}
+            </button>
+
+            <button
+              onClick={() => {
+                if (timerRunning) {
+                  setTimerRunning(false);
+                } else {
+                  setTimerRunning(true);
+                }
+              }}
+              onDoubleClick={() => {
+                setTimerRunning(false);
+                setTimerSeconds(0);
+              }}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                timerRunning
+                  ? 'border-[#7E03FC]/40 bg-[#7E03FC]/10 text-[#7E03FC]'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Click to start/pause class timer (double-click to reset)"
+            >
+              <Timer className="h-3.5 w-3.5" />
+              <span className="font-mono-code">
+                {timerSeconds > 0 || timerRunning ? formatDuration(timerSeconds) : 'Timer'}
+              </span>
             </button>
 
             <button

@@ -93,8 +93,8 @@ const DEFAULT_CANVAS_SETTINGS = {
   pattern: 'grid',
   spacing: 32,
   boardColor: 'auto',
-  docScale: 0.9,
-  layoutMode: 'single',
+  docScale: 0.85,
+  layoutMode: 'continuous',
 };
 
 export function getDataDir() {

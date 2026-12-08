@@ -233,7 +233,7 @@ export const CanvasSettingsModal: React.FC<CanvasSettingsModalProps> = ({
                 <button
                   onClick={() => onChange({ layoutMode: 'single' })}
                   className={`cursor-pointer rounded-md px-3 py-1.5 transition ${
-                    (settings.layoutMode || 'single') === 'single'
+                    (settings.layoutMode || 'continuous') === 'single'
                       ? 'bg-[#7E03FC] text-white'
                       : 'text-slate-600'
                   }`}
@@ -243,7 +243,7 @@ export const CanvasSettingsModal: React.FC<CanvasSettingsModalProps> = ({
                 <button
                   onClick={() => onChange({ layoutMode: 'continuous' })}
                   className={`cursor-pointer rounded-md px-3 py-1.5 transition ${
-                    settings.layoutMode === 'continuous'
+                    (settings.layoutMode || 'continuous') === 'continuous'
                       ? 'bg-[#7E03FC] text-white'
                       : 'text-slate-600'
                   }`}

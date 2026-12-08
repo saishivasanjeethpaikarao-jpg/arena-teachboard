@@ -168,7 +168,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.4.0', activeRooms: rooms.size });
 });
 
 // Network info for local Wi-Fi QR codes

@@ -86,6 +86,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [demoEmail, setDemoEmail] = useState('teacher@arenaai.in');
   const [signingIn, setSigningIn] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [oauthError, setOauthError] = useState<string | null>(() => {
+    const searchParams = new URLSearchParams(window.location.search);
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+    return (
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('authError') ||
+      null
+    );
+  });
 
   const handleGoogleLogin = async () => {
     if (supabaseConfig?.configured) {
@@ -172,9 +182,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
       </header>
 
-      {authPromptMessage && (
-        <div className="border-b border-[#7E03FC]/20 bg-[#7E03FC]/5 px-4 py-2.5 text-center text-xs font-medium text-[#7E03FC]">
-          {authPromptMessage}
+      {(authPromptMessage || oauthError) && (
+        <div className="flex items-center justify-center gap-3 border-b border-[#7E03FC]/20 bg-[#7E03FC]/5 px-4 py-2.5 text-center text-xs font-medium text-[#7E03FC]">
+          <span>{oauthError || authPromptMessage}</span>
+          {oauthError && (
+            <button
+              onClick={() => {
+                setOauthError(null);
+                window.history.replaceState({}, '', window.location.pathname);
+              }}
+              className="cursor-pointer underline"
+            >
+              Dismiss
+            </button>
+          )}
         </div>
       )}
 

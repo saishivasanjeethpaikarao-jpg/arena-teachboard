@@ -29,8 +29,8 @@ const DEFAULT_CANVAS_SETTINGS: CanvasSettings = {
   pattern: 'grid',
   spacing: 32,
   boardColor: 'auto',
-  docScale: 0.9,
-  layoutMode: 'single',
+  docScale: 0.85,
+  layoutMode: 'continuous',
 };
 
 const DEFAULT_VIEWPORT: ViewportState = { zoom: 1, panX: 0, panY: 0 };
@@ -118,6 +118,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(
     null
   );
+  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
   const pendingPointsRef = useRef<Point[]>([]);
   const batchTimerRef = useRef<number | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
@@ -366,12 +367,45 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     }));
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && onViewportChange) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartRef.current = { dist: Math.hypot(dx, dy), zoom: viewport.zoom };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStartRef.current && onViewportChange) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (pinchStartRef.current.dist > 10) {
+        const ratio = dist / pinchStartRef.current.dist;
+        const nextZoom = Math.max(
+          0.5,
+          Math.min(2.5, Number((pinchStartRef.current.zoom * ratio).toFixed(2)))
+        );
+        onViewportChange((prev) => ({ ...prev, zoom: nextZoom }));
+      }
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2) {
+      pinchStartRef.current = null;
+    }
+  };
+
   const patternStyle = isFullSlide ? { backgroundColor: '#ffffff' } : getPatternStyle(canvasSettings);
 
   return (
     <div
       ref={containerRef}
       onWheel={handleWheel}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
       className="relative flex h-full w-full items-center justify-center overflow-hidden"
     >
       {pdf ? (

@@ -103,7 +103,13 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
         )}
       </div>
 
-      <div className="h-[58vh] min-h-[340px] w-full">
+      <div
+        className="w-full"
+        style={{
+          height: `${Math.round(58 * Math.max(0.5, Math.min(2.5, viewport.zoom)))}vh`,
+          minHeight: `${Math.round(300 * Math.max(0.5, Math.min(2.5, viewport.zoom)))}px`,
+        }}
+      >
         {visible ? (
           <SlideCanvas
             pdf={pdf}
@@ -111,13 +117,16 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
             strokes={pageStrokes}
             remoteActiveStrokes={activeRemote}
             canvasSettings={canvasSettings}
-            viewport={viewport}
+            viewport={{ zoom: 1, panX: 0, panY: 0 }}
             laserPoint={pageLaser}
             interactive={interactive}
             tool={tool}
             color={color}
             strokeSize={strokeSize}
-            onStrokeStart={(stroke) => onStrokeStart?.(pageNum, stroke)}
+            onStrokeStart={(stroke) => {
+              onSelectPage?.(pageNum);
+              onStrokeStart?.(pageNum, stroke);
+            }}
             onStrokePoints={(strokeId, pts) =>
               onStrokePoints?.(pageNum, strokeId, pts)
             }
@@ -235,10 +244,16 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
 
   return (
     <div
-      className="h-full w-full overflow-y-auto px-3 py-6 sm:px-8"
+      className="h-full w-full overflow-auto px-3 py-6 sm:px-8"
       style={bgStyle}
     >
-      <div className="mx-auto flex max-w-5xl flex-col gap-8">
+      <div
+        className="mx-auto flex flex-col gap-8 transition-all duration-150"
+        style={{
+          width: viewport.zoom > 1 ? `${Math.round(viewport.zoom * 100)}%` : '100%',
+          maxWidth: viewport.zoom > 1 ? 'none' : `${Math.round(1024 * viewport.zoom)}px`,
+        }}
+      >
         {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {
           const pageStrokes = strokesByPage[String(pageNum)] || [];
           const activeRemote = Object.values(remoteActiveStrokes)

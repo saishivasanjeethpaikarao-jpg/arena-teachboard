@@ -159,8 +159,8 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     pattern: 'grid' as const,
     spacing: 32,
     boardColor: 'auto',
-    docScale: 0.9,
-    layoutMode: 'single' as const,
+    docScale: 0.85,
+    layoutMode: 'continuous' as const,
   };
 
   const activeRemoteList = Object.values(remoteActiveStrokes)
@@ -705,7 +705,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                     <button
                       onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
                       className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
-                        (canvasSettings.layoutMode || 'single') === 'single'
+                        (canvasSettings.layoutMode || 'continuous') === 'single'
                           ? 'bg-[#7E03FC] text-white'
                           : 'bg-white/10 text-slate-300'
                       }`}
@@ -715,7 +715,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                     <button
                       onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
                       className={`min-h-[36px] rounded-lg px-3 text-xs font-semibold ${
-                        canvasSettings.layoutMode === 'continuous'
+                        (canvasSettings.layoutMode || 'continuous') === 'continuous'
                           ? 'bg-[#7E03FC] text-white'
                           : 'bg-white/10 text-slate-300'
                       }`}

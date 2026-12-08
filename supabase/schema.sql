@@ -19,7 +19,7 @@ create table if not exists public.tb_rooms (
   total_pages integer not null default 0,
   current_page integer not null default 1,
   strokes_json jsonb not null default '{}'::jsonb,
-  canvas_settings_json jsonb not null default '{"pattern":"grid","spacing":32,"boardColor":"auto","docScale":0.9,"layoutMode":"single"}'::jsonb,
+  canvas_settings_json jsonb not null default '{"pattern":"grid","spacing":32,"boardColor":"auto","docScale":0.85,"layoutMode":"continuous"}'::jsonb,
   created_at bigint not null,
   updated_at bigint not null
 );
