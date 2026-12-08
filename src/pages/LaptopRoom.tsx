@@ -1,0 +1,1061 @@
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { QRCodeSVG } from 'qrcode.react';
+import {
+  ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Check,
+  Download,
+  Eraser,
+  ExternalLink,
+  FilePlus2,
+  FileText,
+  FileUp,
+  Globe,
+  Layers,
+  Library,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  Settings,
+  Smartphone,
+  Square,
+  Trash2,
+  UploadCloud,
+  Video,
+  Wifi,
+  X,
+  AlertCircle,
+} from 'lucide-react';
+import { ArenaLogo } from '../components/ArenaLogo';
+import { CanvasSettingsModal } from '../components/CanvasSettingsModal';
+import { ContinuousCanvas } from '../components/ContinuousCanvas';
+import { SlideCanvas } from '../components/SlideCanvas';
+import {
+  exportAnnotatedPdf,
+  loadPdfDocument,
+  type PDFDocProxy,
+} from '../lib/pdfRenderer';
+import { useRoomSocket } from '../lib/useRoomSocket';
+import type { LibraryItem } from '../types';
+
+interface LaptopRoomProps {
+  code: string;
+  onNavigate: (path: string) => void;
+}
+
+export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
+  const {
+    connected,
+    error,
+    roomState,
+    remoteActiveStrokes,
+    laserPoint,
+    setTotalPages,
+    changePage,
+    clearPage,
+    updateCanvasSettings,
+  } = useRoomSocket(code, 'laptop');
+
+  const canvasSettings = roomState?.canvasSettings || {
+    pattern: 'grid' as const,
+    spacing: 32,
+    boardColor: 'auto',
+    docScale: 0.9,
+    layoutMode: 'single' as const,
+  };
+  const layoutMode = canvasSettings.layoutMode || 'single';
+
+  const [pdf, setPdf] = useState<PDFDocProxy | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [addingBlank, setAddingBlank] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [presentMode, setPresentMode] = useState(false);
+  const [showQrPanel, setShowQrPanel] = useState(true);
+  const [showSlidesPanel, setShowSlidesPanel] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [lanIp, setLanIp] = useState<string | null>(null);
+  const [useLanUrl, setUseLanUrl] = useState(true);
+  const [customPublicOrigin, setCustomPublicOrigin] = useState('');
+
+  // Lesson screen recorder state
+  const [recording, setRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const loadedFileVersionRef = useRef<number>(0);
+
+  useEffect(() => {
+    fetch('/api/network-info')
+      .then((r) => r.json())
+      .then((data) => {
+        if (data.lanIps && data.lanIps.length > 0) {
+          setLanIp(data.lanIps[0]);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  // Load PDF whenever fileVersion changes
+  useEffect(() => {
+    if (!roomState?.hasFile) return;
+    if (loadedFileVersionRef.current === roomState.fileVersion && pdf) return;
+
+    let cancelled = false;
+    const fileUrl = `/api/rooms/${code}/file?v=${roomState.fileVersion}`;
+    loadPdfDocument(fileUrl)
+      .then((loadedPdf) => {
+        if (cancelled) return;
+        loadedFileVersionRef.current = roomState.fileVersion;
+        setPdf(loadedPdf);
+        setTotalPages(loadedPdf.numPages);
+      })
+      .catch((err) => {
+        console.error('Failed to load PDF:', err);
+        setUploadError('Could not render this PDF file.');
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [code, roomState?.hasFile, roomState?.fileVersion, pdf, setTotalPages]);
+
+  // Recording timer
+  useEffect(() => {
+    if (!recording) {
+      setRecordSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  const currentPage = roomState?.currentPage || 1;
+  const totalPages = pdf?.numPages || roomState?.totalPages || 0;
+
+  const handlePrevPage = useCallback(() => {
+    if (currentPage > 1) changePage(currentPage - 1);
+  }, [currentPage, changePage]);
+
+  const handleNextPage = useCallback(() => {
+    if (totalPages > 0 && currentPage < totalPages) changePage(currentPage + 1);
+  }, [currentPage, totalPages, changePage]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+        return;
+      }
+      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+        handlePrevPage();
+      } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+        if (presentMode || document.activeElement === document.body) {
+          e.preventDefault();
+          handleNextPage();
+        }
+      } else if (e.key === 'Escape' && presentMode) {
+        setPresentMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handlePrevPage, handleNextPage, presentMode]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement && presentMode) {
+        setPresentMode(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, [presentMode]);
+
+  const togglePresentMode = async () => {
+    if (!presentMode) {
+      setPresentMode(true);
+      try {
+        await document.documentElement.requestFullscreen();
+      } catch {
+        // Fullscreen may be blocked in embedded previews
+      }
+    } else {
+      setPresentMode(false);
+      if (document.fullscreenElement) {
+        await document.exitFullscreen().catch(() => {});
+      }
+    }
+  };
+
+  const handleFileUpload = async (file: File) => {
+    setUploadError(null);
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.ppt')) {
+      setUploadError(
+        'Legacy .ppt files cannot be opened directly. Please save as .pptx or export as PDF first.'
+      );
+      return;
+    }
+    const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
+    const isPptx = lowerName.endsWith('.pptx');
+    if (!isPdf && !isPptx) {
+      setUploadError('Unsupported file type. Please select a PDF (.pdf) or PowerPoint (.pptx) file.');
+      return;
+    }
+
+    setUploading(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`/api/rooms/${code}/upload`, {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUploadError(data.error || 'Upload failed');
+      }
+    } catch {
+      setUploadError('Network error while uploading file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleAddBlankSlide = async () => {
+    if (addingBlank) return;
+    setAddingBlank(true);
+    try {
+      const res = await fetch(`/api/rooms/${code}/blank-page`, { method: 'POST' });
+      if (!res.ok) {
+        const data = await res.json();
+        setUploadError(data.error || 'Could not add blank slide.');
+      }
+    } catch {
+      setUploadError('Network error while adding blank slide.');
+    } finally {
+      setAddingBlank(false);
+    }
+  };
+
+  const handleDeleteSlide = async (pageNum: number) => {
+    try {
+      const res = await fetch(`/api/rooms/${code}/pages/${pageNum}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        setUploadError(data.error || 'Could not delete slide.');
+      }
+    } catch {
+      setUploadError('Network error while deleting slide.');
+    }
+  };
+
+  const openLibraryPicker = async () => {
+    setShowLibraryModal(true);
+    setLibraryError(null);
+    try {
+      const res = await fetch('/api/library');
+      if (res.status === 401) {
+        setLibraryError('Sign in on the Home page to access your saved Library.');
+        setLibraryItems([]);
+        return;
+      }
+      const data = await res.json();
+      setLibraryItems(data.items || []);
+    } catch {
+      setLibraryError('Could not load Library.');
+    }
+  };
+
+  const handleUseLibraryItem = async (itemId: string) => {
+    setUploading(true);
+    setShowLibraryModal(false);
+    try {
+      const res = await fetch(`/api/rooms/${code}/use-library/${itemId}`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        setUploadError(data.error || 'Could not load Library file.');
+      }
+    } catch {
+      setUploadError('Network error loading Library file.');
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleExportPdf = async () => {
+    if (!roomState?.hasFile || exporting) return;
+    setExporting(true);
+    try {
+      await exportAnnotatedPdf(
+        `/api/rooms/${code}/file?v=${roomState.fileVersion}`,
+        roomState.strokesByPage,
+        roomState.fileName || `${roomState.title || 'teach-board'}.pdf`,
+        canvasSettings.docScale
+      );
+    } catch (err) {
+      console.error(err);
+      setUploadError('Failed to export annotated PDF.');
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const toggleRecording = async () => {
+    if (recording && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      setRecording(false);
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: 30 },
+        audio: true,
+      });
+      recordedChunksRef.current = [];
+      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+        ? 'video/webm;codecs=vp9'
+        : 'video/webm';
+      const recorder = new MediaRecorder(stream, { mimeType });
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) recordedChunksRef.current.push(e.data);
+      };
+
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `lesson-${code}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        setRecording(false);
+      };
+
+      stream.getVideoTracks()[0].onended = () => {
+        if (recorder.state !== 'inactive') recorder.stop();
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(1000);
+      setRecording(true);
+    } catch {
+      // User cancelled screen share prompt
+    }
+  };
+
+  const formatDuration = (sec: number) => {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
+  // Build phone join URL (uses custom tunnel URL if provided, else public origin, else LAN IP on localhost)
+  const isLocalhost =
+    window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+  const portPart = window.location.port ? `:${window.location.port}` : '';
+  const trimmedTunnel = customPublicOrigin.trim().replace(/\/+$/, '');
+  const joinOrigin = trimmedTunnel
+    ? trimmedTunnel
+    : isLocalhost && lanIp && useLanUrl
+      ? `${window.location.protocol}//${lanIp}${portPart}`
+      : window.location.origin;
+  const phoneJoinUrl = `${joinOrigin}/room/${code}?role=phone`;
+
+  const handleCopyLink = async () => {
+    await navigator.clipboard.writeText(phoneJoinUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  if (error) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-slate-50 p-6 text-center">
+        <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
+          <AlertCircle className="mx-auto h-10 w-10 text-red-500" />
+          <h2 className="font-display mt-4 text-xl font-bold text-slate-900">
+            Room Not Found
+          </h2>
+          <p className="mt-2 text-sm text-slate-600">{error}</p>
+          <button
+            onClick={() => onNavigate('/')}
+            className="mt-6 inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#7E03FC] px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Home
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const pageStrokes = roomState?.strokesByPage[String(currentPage)] || [];
+  const activeRemoteList = Object.values(remoteActiveStrokes)
+    .filter((entry) => entry.page === currentPage)
+    .map((entry) => entry.stroke);
+  const activeLaser =
+    laserPoint && laserPoint.page === currentPage ? laserPoint.point : null;
+
+  const phoneCount = roomState?.presence.phones || 0;
+
+  return (
+    <div
+      className={`flex h-screen flex-col overflow-hidden ${
+        presentMode ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-900'
+      }`}
+    >
+      {/* Top Toolbar (hidden in Present Mode) */}
+      {!presentMode && (
+        <header className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => onNavigate('/')}
+              className="cursor-pointer rounded-lg p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              title="Back to Home"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+            <ArenaLogo />
+
+            <div className="hidden h-6 w-px bg-slate-200 sm:block" />
+
+            <div className="flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1">
+              <span className="text-[11px] font-medium text-slate-500">ROOM</span>
+              <span className="font-mono-code text-xs font-bold tracking-wider text-[#7E03FC]">
+                {code}
+              </span>
+            </div>
+
+            <div
+              className={`hidden items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium md:flex ${
+                phoneCount > 0
+                  ? 'bg-emerald-50 text-emerald-700'
+                  : 'bg-amber-50 text-amber-700'
+              }`}
+            >
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  phoneCount > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-amber-400'
+                }`}
+              />
+              {phoneCount > 0
+                ? `${phoneCount} Phone Connected`
+                : 'Waiting for Phone'}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.ppt,.pptx,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleFileUpload(file);
+                e.target.value = '';
+              }}
+            />
+
+            {totalPages > 0 && (
+              <button
+                onClick={() => setShowSlidesPanel((v) => !v)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                  showSlidesPanel
+                    ? 'border-[#7E03FC]/30 bg-[#7E03FC]/10 text-[#7E03FC]'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+                title="Jump to any slide"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Slides
+              </button>
+            )}
+
+            <button
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-[#7E03FC]/40 hover:text-[#7E03FC]"
+            >
+              <FileUp className="h-3.5 w-3.5" />
+              {uploading ? 'Uploading...' : roomState?.hasFile ? 'Replace File' : 'Upload PDF / PPTX'}
+            </button>
+
+            <button
+              onClick={openLibraryPicker}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-[#7E03FC]/40 hover:text-[#7E03FC]"
+              title="Load a file from your Library"
+            >
+              <Library className="h-3.5 w-3.5" />
+              Library
+            </button>
+
+            <button
+              onClick={handleAddBlankSlide}
+              disabled={addingBlank}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-[#7E03FC]/40 hover:text-[#7E03FC]"
+              title="Add a blank whiteboard slide"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              {addingBlank ? 'Adding...' : '+ Blank Slide'}
+            </button>
+
+            <button
+              onClick={() => clearPage(currentPage)}
+              disabled={!roomState?.hasFile || pageStrokes.length === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+              Clear Page
+            </button>
+
+            <button
+              onClick={() => handleDeleteSlide(currentPage)}
+              disabled={!roomState?.hasFile || totalPages === 0}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40"
+              title="Delete current slide"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Slide
+            </button>
+
+            <button
+              onClick={handleExportPdf}
+              disabled={!roomState?.hasFile || exporting}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 transition hover:bg-emerald-100 disabled:cursor-not-allowed disabled:opacity-40"
+              title="Download annotated PDF to share with students"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {exporting ? 'Exporting...' : 'Download PDF'}
+            </button>
+
+            <button
+              onClick={toggleRecording}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                recording
+                  ? 'border-red-300 bg-red-600 text-white animate-pulse'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+              title="Record lesson screen + audio"
+            >
+              {recording ? (
+                <>
+                  <Square className="h-3 w-3 fill-current" />
+                  Stop {formatDuration(recordSeconds)}
+                </>
+              ) : (
+                <>
+                  <Video className="h-3.5 w-3.5" />
+                  Record
+                </>
+              )}
+            </button>
+
+            <button
+              onClick={() => setShowSettings(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:border-[#7E03FC]/40 hover:text-[#7E03FC]"
+              title="Canvas background, grid, dots, and margin settings"
+            >
+              <Settings className="h-3.5 w-3.5" />
+              Canvas
+            </button>
+
+            <button
+              onClick={() => setShowQrPanel((v) => !v)}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                showQrPanel
+                  ? 'border-[#7E03FC]/30 bg-[#7E03FC]/10 text-[#7E03FC]'
+                  : 'border-slate-200 bg-white text-slate-700'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              Phone Link
+            </button>
+
+            <button
+              onClick={togglePresentMode}
+              disabled={!roomState?.hasFile}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-[#7E03FC] px-3.5 py-2 text-xs font-semibold text-white shadow-sm shadow-[#7E03FC]/25 transition hover:bg-[#6902D4] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              Present
+            </button>
+          </div>
+        </header>
+      )}
+
+      {/* Upload Error Banner */}
+      {uploadError && !presentMode && (
+        <div className="flex items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-medium text-amber-900">
+          <span>{uploadError}</span>
+          <button
+            onClick={() => setUploadError(null)}
+            className="cursor-pointer font-semibold underline"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="relative flex flex-1 overflow-hidden">
+        {/* Slide Quick-Jump Sidebar */}
+        <AnimatePresence>
+          {!presentMode && showSlidesPanel && totalPages > 0 && (
+            <motion.aside
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: 200, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={{ duration: 0.18 }}
+              className="hidden shrink-0 overflow-y-auto border-r border-slate-200 bg-white p-3 md:block"
+            >
+              <div className="mb-2 flex items-center justify-between px-1">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                  Slides ({totalPages})
+                </span>
+              </div>
+              <div className="space-y-1.5">
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map((num) => {
+                  const count = roomState?.strokesByPage[String(num)]?.length || 0;
+                  const active = num === currentPage;
+                  return (
+                    <div
+                      key={num}
+                      className={`group flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-xs font-semibold transition ${
+                        active
+                          ? 'bg-[#7E03FC] text-white shadow-xs'
+                          : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      <button
+                        onClick={() => changePage(num)}
+                        className="flex flex-1 cursor-pointer items-center justify-between text-left"
+                      >
+                        <span>Slide {num}</span>
+                        {count > 0 && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                              active
+                                ? 'bg-white/20 text-white'
+                                : 'bg-[#7E03FC]/10 text-[#7E03FC]'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteSlide(num);
+                        }}
+                        className={`ml-1.5 cursor-pointer rounded p-1 opacity-0 transition group-hover:opacity-100 ${
+                          active ? 'hover:bg-white/20 text-white' : 'hover:bg-red-100 text-red-600'
+                        }`}
+                        title={`Delete Slide ${num}`}
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
+
+        {/* Slide Viewport */}
+        <div
+          className={`relative flex flex-1 flex-col items-center justify-center overflow-hidden ${
+            presentMode ? 'p-2 sm:p-4' : 'p-4 sm:p-6'
+          }`}
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files?.[0];
+            if (file) handleFileUpload(file);
+          }}
+        >
+          {!roomState?.hasFile ? (
+            <div className="flex max-w-md flex-col items-center rounded-3xl border-2 border-dashed border-slate-300 bg-white p-10 text-center shadow-xs">
+              <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[#7E03FC]/10 text-[#7E03FC]">
+                <UploadCloud className="h-7 w-7" />
+              </div>
+              <h2 className="font-display mt-4 text-lg font-bold text-slate-900">
+                Upload your lecture PDF or PPTX
+              </h2>
+              <p className="mt-1.5 text-sm text-slate-500">
+                Drag and drop a PDF or PowerPoint (.pptx) here, or start with a blank
+                whiteboard slide.
+              </p>
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-[#7E03FC] px-5 py-3 text-sm font-semibold text-white shadow-md shadow-[#7E03FC]/20 transition hover:bg-[#6902D4]"
+                >
+                  <FileUp className="h-4 w-4" />
+                  {uploading ? 'Uploading...' : 'Choose PDF or PPTX'}
+                </button>
+                <button
+                  onClick={handleAddBlankSlide}
+                  disabled={addingBlank}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 transition hover:bg-slate-50"
+                >
+                  <FilePlus2 className="h-4 w-4" />
+                  Start Blank Board
+                </button>
+              </div>
+            </div>
+          ) : layoutMode === 'continuous' && pdf ? (
+            <ContinuousCanvas
+              pdf={pdf}
+              totalPages={totalPages}
+              currentPage={currentPage}
+              strokesByPage={roomState.strokesByPage}
+              remoteActiveStrokes={remoteActiveStrokes}
+              canvasSettings={canvasSettings}
+              laserPoint={laserPoint}
+              interactive={false}
+              onSelectPage={(p) => changePage(p)}
+              onDeletePage={!presentMode ? handleDeleteSlide : undefined}
+            />
+          ) : (
+            <SlideCanvas
+              pdf={pdf}
+              pageNumber={currentPage}
+              strokes={pageStrokes}
+              remoteActiveStrokes={activeRemoteList}
+              canvasSettings={canvasSettings}
+              laserPoint={activeLaser}
+              interactive={false}
+            />
+          )}
+
+          {/* Bottom-left Mode & Zoom Pill (Full Slide 100% vs On Canvas Margin) */}
+          {roomState?.hasFile && !presentMode && (
+            <div className="absolute bottom-4 left-4 z-20 flex items-center gap-1 rounded-full bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-md ring-1 ring-slate-200">
+              <button
+                onClick={() =>
+                  updateCanvasSettings({
+                    docScale: Math.max(0.55, Number((canvasSettings.docScale - 0.05).toFixed(2))),
+                  })
+                }
+                className="cursor-pointer rounded-full p-1 hover:bg-slate-100"
+                title="Zoom out slide to add margin space for notes"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="font-mono-code min-w-[40px] text-center">
+                {Math.round(canvasSettings.docScale * 100)}%
+              </span>
+              <button
+                onClick={() =>
+                  updateCanvasSettings({
+                    docScale: Math.min(1, Number((canvasSettings.docScale + 0.05).toFixed(2))),
+                  })
+                }
+                className="cursor-pointer rounded-full p-1 hover:bg-slate-100"
+                title="Zoom in slide"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+              <div className="mx-0.5 h-4 w-px bg-slate-200" />
+              <button
+                onClick={() =>
+                  updateCanvasSettings({
+                    docScale: canvasSettings.docScale >= 0.99 ? 0.75 : 1,
+                  })
+                }
+                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-[#7E03FC] hover:bg-[#7E03FC]/10"
+                title="Switch between Full Slide (100%) and On Canvas with Margins (75%)"
+              >
+                {canvasSettings.docScale >= 0.99 ? 'On Canvas' : 'Full Slide'}
+              </button>
+              <div className="mx-0.5 h-4 w-px bg-slate-200" />
+              <button
+                onClick={() =>
+                  updateCanvasSettings({
+                    layoutMode: layoutMode === 'continuous' ? 'single' : 'continuous',
+                  })
+                }
+                className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                title="Switch between 1-by-1 Slide and All Pages on Canvas"
+              >
+                {layoutMode === 'continuous' ? '1-by-1' : 'All Pages'}
+              </button>
+            </div>
+          )}
+
+          {/* Slide Navigation Pill */}
+          {roomState?.hasFile && totalPages > 0 && (
+            <div
+              className={`mt-3 flex items-center gap-2 rounded-full px-3 py-1.5 shadow-md transition ${
+                presentMode
+                  ? 'fixed bottom-4 left-1/2 z-30 -translate-x-1/2 bg-slate-900/80 text-white opacity-60 ring-1 ring-white/15 backdrop-blur-md hover:opacity-100'
+                  : 'bg-white text-slate-700 ring-1 ring-slate-200'
+              }`}
+            >
+              <button
+                onClick={handlePrevPage}
+                disabled={currentPage <= 1}
+                className="cursor-pointer rounded-full p-1.5 transition hover:bg-black/10 disabled:opacity-30"
+                title="Previous slide (Left arrow)"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </button>
+              <span className="font-mono-code min-w-[70px] text-center text-xs font-semibold">
+                {currentPage} / {totalPages}
+              </span>
+              <button
+                onClick={handleNextPage}
+                disabled={currentPage >= totalPages}
+                className="cursor-pointer rounded-full p-1.5 transition hover:bg-black/10 disabled:opacity-30"
+                title="Next slide (Right arrow)"
+              >
+                <ChevronRight className="h-4 w-4" />
+              </button>
+
+              {presentMode && (
+                <>
+                  <div className="mx-1 h-4 w-px bg-white/20" />
+                  <button
+                    onClick={togglePresentMode}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white/90 hover:bg-white/10"
+                    title="Exit Present Mode (Esc)"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    Exit
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Connect Phone Side Panel (hidden in Present Mode) */}
+        <AnimatePresence>
+          {!presentMode && showQrPanel && (
+            <motion.aside
+              initial={{ width: 0, opacity: 0 }}
+              animate={{ width: 320, opacity: 1 }}
+              exit={{ width: 0, opacity: 0 }}
+              transition={{ duration: 0.2 }}
+              className="hidden shrink-0 overflow-y-auto border-l border-slate-200 bg-white lg:block"
+            >
+              <div className="p-5">
+                <div className="flex items-center justify-between">
+                  <h3 className="font-display text-sm font-bold text-slate-900">
+                    Connect Your Phone
+                  </h3>
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-medium ${
+                      connected ? 'text-emerald-600' : 'text-slate-400'
+                    }`}
+                  >
+                    <Wifi className="h-3 w-3" />
+                    {connected ? 'Live' : 'Connecting'}
+                  </span>
+                </div>
+
+                <p className="mt-1 text-xs text-slate-500">
+                  Scan this QR code with your phone camera to start writing on your
+                  slides.
+                </p>
+
+                <div className="mt-4 flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50 p-5">
+                  <div className="rounded-xl bg-white p-3 shadow-xs">
+                    <QRCodeSVG
+                      value={phoneJoinUrl}
+                      size={168}
+                      fgColor="#0F172A"
+                      level="M"
+                    />
+                  </div>
+
+                  <div className="mt-4 text-center">
+                    <span className="text-[10px] font-semibold uppercase tracking-widest text-slate-400">
+                      Room Code
+                    </span>
+                    <div className="font-mono-code mt-0.5 text-2xl font-bold tracking-[0.2em] text-[#7E03FC]">
+                      {code}
+                    </div>
+                  </div>
+                </div>
+
+                {isLocalhost ? (
+                  <div className="mt-3 space-y-2">
+                    {lanIp && (
+                      <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-600">
+                        <span>Same Wi-Fi IP ({lanIp})</span>
+                        <input
+                          type="checkbox"
+                          checked={useLanUrl}
+                          onChange={(e) => setUseLanUrl(e.target.checked)}
+                          className="accent-[#7E03FC]"
+                        />
+                      </label>
+                    )}
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                        <Globe className="h-3.5 w-3.5 text-[#7E03FC]" />
+                        Different Network / Tunnel URL
+                      </div>
+                      <input
+                        type="url"
+                        value={customPublicOrigin}
+                        onChange={(e) => setCustomPublicOrigin(e.target.value)}
+                        placeholder="https://your-app.onrender.com"
+                        className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs text-slate-700 outline-none focus:border-[#7E03FC]"
+                      />
+                      <p className="mt-1 text-[10px] leading-snug text-slate-400">
+                        When deployed online, this works across any network automatically.
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-medium text-emerald-700">
+                    <Globe className="h-3.5 w-3.5 shrink-0" />
+                    Works across any Wi-Fi or mobile network.
+                  </div>
+                )}
+
+                <div className="mt-4">
+                  <label className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Join Link
+                  </label>
+                  <div className="mt-1.5 flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={phoneJoinUrl}
+                      className="w-full truncate rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 text-xs text-slate-600 outline-none"
+                    />
+                    <button
+                      onClick={handleCopyLink}
+                      className="shrink-0 cursor-pointer rounded-lg border border-slate-200 bg-white p-2 text-slate-600 transition hover:border-[#7E03FC]/40 hover:text-[#7E03FC]"
+                      title="Copy join link"
+                    >
+                      {copied ? (
+                        <Check className="h-4 w-4 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <a
+                  href={`/room/${code}?role=phone`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-[#7E03FC]/30 bg-[#7E03FC]/5 px-4 py-2.5 text-xs font-semibold text-[#7E03FC] transition hover:bg-[#7E03FC]/10"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  Open Phone View in New Tab
+                </a>
+              </div>
+            </motion.aside>
+          )}
+        </AnimatePresence>
+      </div>
+      <CanvasSettingsModal
+        open={showSettings}
+        settings={canvasSettings}
+        onChange={updateCanvasSettings}
+        onClose={() => setShowSettings(false)}
+      />
+
+      {/* Library Picker Modal */}
+      <AnimatePresence>
+        {showLibraryModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+            onClick={() => setShowLibraryModal(false)}
+          >
+            <motion.div
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Library className="h-5 w-5 text-[#7E03FC]" />
+                  <h3 className="font-display text-lg font-bold text-slate-900">
+                    Load from Library
+                  </h3>
+                </div>
+                <button
+                  onClick={() => setShowLibraryModal(false)}
+                  className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              {libraryError ? (
+                <p className="mt-4 rounded-xl bg-amber-50 p-4 text-xs font-medium text-amber-800">
+                  {libraryError}
+                </p>
+              ) : libraryItems.length === 0 ? (
+                <p className="mt-4 rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                  No files in your Library yet. Upload a PDF/PPTX in this room or on
+                  the Home page Library tab.
+                </p>
+              ) : (
+                <div className="mt-4 max-h-80 space-y-2 overflow-y-auto pr-1">
+                  {libraryItems.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => handleUseLibraryItem(item.id)}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-xl border border-slate-200 p-3 text-left transition hover:border-[#7E03FC]/40 hover:bg-[#7E03FC]/5"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <FileText className="h-5 w-5 shrink-0 text-[#7E03FC]" />
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-semibold text-slate-900">
+                            {item.name}
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            {item.totalPages} {item.totalPages === 1 ? 'page' : 'pages'}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded-lg bg-[#7E03FC] px-3 py-1 text-xs font-semibold text-white">
+                        Load
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+};
