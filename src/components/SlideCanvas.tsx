@@ -181,8 +181,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       }
       pdfTargetW = Math.max(100, Math.floor(pdfTargetW));
 
-      // Render PDF once at 2x resolution so GPU zoom up to 250% stays razor-sharp with zero flicker
-      const sharpMultiplier = 2;
+      // Render PDF once at 2.5x resolution (capped below 4096px for iOS Safari safety)
+      // so GPU zoom up to 250% stays razor-sharp on 1080p & 4K screens
+      const sharpMultiplier = Math.min(2.5, 3200 / Math.max(1, pdfTargetW * (window.devicePixelRatio || 1)));
 
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
@@ -428,7 +429,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     >
       {pdf ? (
         <div
-          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10 will-change-transform"
+          className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10"
           style={{
             width: stageSize.width || 'auto',
             height: stageSize.height || 'auto',

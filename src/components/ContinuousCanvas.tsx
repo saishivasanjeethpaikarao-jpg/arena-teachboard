@@ -242,7 +242,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
       style={bgStyle}
     >
       <div
-        className="mx-auto flex w-full max-w-6xl flex-col gap-8 will-change-transform"
+        className="mx-auto flex w-full max-w-6xl flex-col gap-8"
         style={{
           transform: `translate3d(${viewport.panX * 100}%, ${viewport.panY * 100}%, 0) scale(${viewport.zoom})`,
           transformOrigin: 'top center',
