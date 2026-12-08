@@ -1,0 +1,16 @@
+{
+  "name": "Teach Board — Arena AI",
+  "short_name": "Teach Board",
+  "description": "Live phone-to-laptop teaching whiteboard by Arena AI.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FBFBFA",
+  "theme_color": "#7E03FC",
+  "icons": [
+    {
+      "src": "/og-image.jpg",
+      "sizes": "1200x630",
+      "type": "image/jpeg"
+    }
+  ]
+}

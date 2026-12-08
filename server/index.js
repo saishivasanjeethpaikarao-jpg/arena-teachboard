@@ -128,6 +128,38 @@ app.use(express.json());
 app.use(attachUser);
 registerAuthRoutes(app);
 
+// Privacy-friendly built-in analytics (in-memory counters, zero PII)
+const analyticsCounters = {
+  page_view: 0,
+  room_created: 0,
+  file_uploaded: 0,
+  pdf_exported: 0,
+  phone_joined: 0,
+  byPath: {},
+};
+
+app.post('/api/analytics/event', (req, res) => {
+  const event = String(req.body?.event || '');
+  const reqPath = String(req.body?.path || '/').slice(0, 64);
+  if (Object.prototype.hasOwnProperty.call(analyticsCounters, event)) {
+    analyticsCounters[event] += 1;
+  }
+  if (event === 'page_view') {
+    analyticsCounters.byPath[reqPath] = (analyticsCounters.byPath[reqPath] || 0) + 1;
+  }
+  res.status(204).end();
+});
+
+app.get('/api/analytics/summary', (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Sign in required' });
+  }
+  res.json({
+    ...analyticsCounters,
+    activeRooms: rooms.size,
+  });
+});
+
 // Health check
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, activeRooms: rooms.size });

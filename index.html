@@ -8,6 +8,18 @@
       name="description"
       content="Write on your phone, teach on the big screen. Upload PDFs or PPTX, annotate live on locked slides, record lessons, and export annotated PDFs for students."
     />
+    <meta
+      name="keywords"
+      content="teaching whiteboard, phone to laptop whiteboard, annotate pdf live, online teaching board, arena ai teach board, digital classroom whiteboard, screen record lecture"
+    />
+    <meta name="author" content="Arena AI (arenaai.in)" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+    <meta name="theme-color" content="#7E03FC" />
+    <meta name="geo.region" content="IN" />
+    <meta name="geo.placename" content="India" />
+    <link rel="canonical" href="https://teach.arenaai.in/" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <link rel="alternate" type="text/plain" title="LLMs.txt" href="/llms.txt" />
 
     <!-- Open Graph / WhatsApp / Social Link Preview -->
     <meta property="og:type" content="website" />
@@ -43,6 +55,76 @@
       href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600&display=swap"
       rel="stylesheet"
     />
+
+    <!-- Structured Data (SEO + GEO) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "name": "Arena AI",
+            "url": "https://arenaai.in",
+            "logo": "https://teach.arenaai.in/og-image.jpg"
+          },
+          {
+            "@type": "SoftwareApplication",
+            "name": "Teach Board — Arena AI",
+            "applicationCategory": "EducationalApplication",
+            "operatingSystem": "Web, Android, iOS, Windows, macOS",
+            "url": "https://teach.arenaai.in/",
+            "description": "Live phone-to-laptop teaching whiteboard. Upload PDF or PPTX slides, draw from your phone in real time, record lessons, and export annotated PDFs for students.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "INR"
+            },
+            "publisher": {
+              "@type": "Organization",
+              "name": "Arena AI",
+              "url": "https://arenaai.in"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Does my phone need an app or Google login?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "No. Only the teacher signs in with Google on the laptop so rooms, PDFs, and annotations save to your account. On your phone, scan the QR code or enter the 6-letter room code in any browser."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Teach Board work over different Wi-Fi or mobile networks?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. Your phone on 4G/5G and your laptop on classroom Wi-Fi stay synced in under a second over WebSockets."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I upload PowerPoint (.pptx) as well as PDF?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. PDFs render directly at full fidelity, and .pptx decks or PNG/JPG images are converted automatically into locked slides you can annotate and export."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "How do students get the notes after class?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Click Download PDF anytime during or after the lesson. All pen, highlighter, and margin notes are baked onto the slides as a shareable PDF."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-[#7E03FC]/15 selection:text-[#7E03FC]">
     <div id="root"></div>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { trackEvent } from './lib/analytics';
 import { getSupabaseClient } from './lib/supabase';
 import { HomePage } from './pages/HomePage';
 import { JoinPage } from './pages/JoinPage';
@@ -72,6 +73,10 @@ export function App() {
   useEffect(() => {
     fetchAuth();
   }, [fetchAuth]);
+
+  useEffect(() => {
+    trackEvent('page_view');
+  }, [locationKey]);
 
   useEffect(() => {
     const onPopState = () => {

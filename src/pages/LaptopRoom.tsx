@@ -31,6 +31,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ArenaLogo } from '../components/ArenaLogo';
+import { trackEvent } from '../lib/analytics';
 import { CanvasSettingsModal } from '../components/CanvasSettingsModal';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
 import { SlideCanvas } from '../components/SlideCanvas';
@@ -224,6 +225,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       const data = await res.json();
       if (!res.ok) {
         setUploadError(data.error || 'Upload failed');
+      } else {
+        trackEvent('file_uploaded');
       }
     } catch {
       setUploadError('Network error while uploading file.');
@@ -307,6 +310,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         roomState.fileName || `${roomState.title || 'teach-board'}.pdf`,
         canvasSettings.docScale
       );
+      trackEvent('pdf_exported');
     } catch (err) {
       console.error(err);
       setUploadError('Failed to export annotated PDF.');

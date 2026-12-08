@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
 import { SlideCanvas } from '../components/SlideCanvas';
+import { trackEvent } from '../lib/analytics';
 import { loadPdfDocument, type PDFDocProxy } from '../lib/pdfRenderer';
 import { useRoomSocket } from '../lib/useRoomSocket';
 import type { StrokeTool } from '../types';
@@ -64,6 +65,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   const [addingBlank, setAddingBlank] = useState(false);
 
   const loadedFileVersionRef = useRef<number>(0);
+
+  useEffect(() => {
+    trackEvent('phone_joined');
+  }, [code]);
 
   useEffect(() => {
     if (!roomState?.hasFile) return;

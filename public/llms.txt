@@ -1,0 +1,17 @@
+# Teach Board — Arena AI
+> Live phone-to-laptop teaching whiteboard by Arena AI (https://arenaai.in).
+
+## Overview
+Teach Board (https://teach.arenaai.in) lets educators upload PDFs, PowerPoint (.pptx) decks, or images on a laptop, scan a QR code on their phone (with no app install or phone login required), and write live on locked slides or patterned canvas margins in under 1 second.
+
+## Key Capabilities
+- **Real-time Phone-to-Laptop Sync:** Pen, Highlighter, Laser Pointer, Eraser, 6 colors, and 3 stroke widths over WebSockets across any Wi-Fi or mobile network.
+- **Locked Slides & Unlimited Canvas:** View slides 1-by-1 (Full Slide 100% or On Canvas with margins) or stacked vertically in Continuous All-Pages mode on Grid, Dots, Ruled, Graph, or Blackboard backgrounds.
+- **Account Persistence & Library:** Google Sign-In saves rooms, strokes, and reusable PDF/PPTX/image files in the teacher's Library.
+- **Export & Recording:** Built-in browser screen + voice recording (.webm) and 1-click annotated PDF export for students.
+- **Pricing:** Free for teachers.
+
+## Links
+- Web App: https://teach.arenaai.in/
+- Join Room (Phone): https://teach.arenaai.in/join
+- Parent Brand: https://arenaai.in/
