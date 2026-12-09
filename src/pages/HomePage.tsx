@@ -171,52 +171,55 @@ export const HomePage: React.FC<HomePageProps> = ({
     <div className="flex min-h-screen flex-col bg-[#FBFBFA] text-[#111111]">
       {/* Workspace Header */}
       <header className="sticky top-0 z-40 border-b border-[#EAEAEA] bg-white/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-3 sm:px-6">
           <ArenaLogo />
 
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
             <button
               onClick={() => onNavigate('/join')}
-              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] bg-white px-3 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-50 sm:inline-flex"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] bg-white px-2.5 py-2 text-xs font-semibold whitespace-nowrap text-slate-700 transition hover:bg-slate-50 sm:px-3"
+              title="Join room from phone"
             >
-              <Smartphone className="h-3.5 w-3.5" />
-              Join Phone
+              <Smartphone className="h-3.5 w-3.5 shrink-0 text-[#7E03FC]" />
+              <span className="hidden sm:inline">Join Phone</span>
+              <span className="sm:hidden">Join</span>
             </button>
 
             <button
               onClick={handleCreateRoom}
               disabled={creating}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#7E03FC] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#6902D4] active:scale-[0.98] disabled:opacity-60"
+              className="hidden shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[#7E03FC] px-4 py-2 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-[#6902D4] active:scale-[0.98] disabled:opacity-60 sm:inline-flex"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 shrink-0" />
               {creating ? 'Creating...' : 'New Teaching Room'}
             </button>
 
             <div className="hidden h-5 w-px bg-[#EAEAEA] sm:block" />
 
-            <div className="flex items-center gap-2 rounded-lg border border-[#EAEAEA] bg-[#F7F6F3] py-1 pl-1.5 pr-3">
+            <div className="flex shrink-0 items-center gap-2 rounded-full border border-[#EAEAEA] bg-[#F7F6F3] p-1 sm:rounded-lg sm:py-1 sm:pl-1.5 sm:pr-3">
               {user.avatarUrl ? (
                 <img
                   src={user.avatarUrl}
                   alt={user.name}
-                  className="h-6 w-6 rounded-md object-cover"
+                  className="h-7 w-7 shrink-0 rounded-full object-cover sm:h-6 sm:w-6 sm:rounded-md"
                 />
               ) : (
-                <span className="flex h-6 w-6 items-center justify-center rounded-md bg-[#7E03FC] text-[11px] font-bold text-white">
+                <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#7E03FC] text-[11px] font-bold text-white sm:h-6 sm:w-6 sm:rounded-md">
                   {user.name.slice(0, 1).toUpperCase()}
                 </span>
               )}
-              <span className="hidden text-xs font-semibold text-[#111111] sm:inline">
+              <span className="hidden max-w-[140px] truncate text-xs font-semibold text-[#111111] sm:inline">
                 {user.name}
               </span>
             </div>
 
             <button
               onClick={onLogout}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#EAEAEA] bg-white px-2.5 py-2 text-xs font-medium text-slate-600 transition hover:bg-slate-50"
+              className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-[#EAEAEA] bg-white text-slate-600 transition hover:bg-slate-50"
               title="Sign out"
+              aria-label="Sign out"
             >
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut className="h-4 w-4" />
             </button>
           </div>
         </div>

@@ -163,20 +163,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             </a>
           </nav>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               onClick={() => onNavigate('/join')}
-              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:inline-flex"
+              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] bg-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-slate-700 transition hover:bg-slate-50 sm:inline-flex"
             >
               <Smartphone className="h-3.5 w-3.5" />
               Join via Code
             </button>
             <button
               onClick={handleGoogleLogin}
-              className="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[#111111] px-4 py-2 text-xs font-semibold text-white transition hover:bg-slate-800 active:scale-[0.98]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-2 rounded-lg bg-[#111111] px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-white transition hover:bg-slate-800 active:scale-[0.98] sm:px-4"
             >
               <GoogleIcon />
-              Sign in with Google
+              <span className="hidden sm:inline">Sign in with Google</span>
+              <span className="sm:hidden">Sign in</span>
             </button>
           </div>
         </div>
