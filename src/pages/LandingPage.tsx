@@ -17,7 +17,9 @@ import {
   X,
 } from 'lucide-react';
 import { ArenaLogo } from '../components/ArenaLogo';
+import { AppleBottomNav, getGuestJoinDockItems } from '../components/AppleBottomNav';
 import { Footer } from '../components/Footer';
+import { useToast } from '../components/ToastProvider';
 import { getSupabaseClient } from '../lib/supabase';
 
 interface LandingPageProps {
@@ -81,6 +83,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onAuthSuccess,
   onNavigate,
 }) => {
+  const { toast } = useToast();
   const [showLocalModal, setShowLocalModal] = useState(false);
   const [demoName, setDemoName] = useState('Teacher');
   const [demoEmail, setDemoEmail] = useState('teacher@arenaai.in');
@@ -128,15 +131,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       });
       if (res.ok) {
         setShowLocalModal(false);
+        toast.success('Signed In', `Welcome to Arena Teach Board, ${demoName}!`);
         await onAuthSuccess();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        toast.error('Sign-In Failed', data.error || 'Could not sign in.');
       }
+    } catch {
+      toast.error('Connection Error', 'Could not reach sign-in server.');
     } finally {
       setSigningIn(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#FBFBFA] text-[#111111]">
+    <div className="min-h-screen bg-[#FBFBFA] pb-24 text-[#111111]">
       {/* Subtle ambient glow */}
       <div
         className="pointer-events-none fixed inset-x-0 top-0 h-[420px]"
@@ -166,10 +175,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="flex shrink-0 items-center gap-2">
             <button
               onClick={() => onNavigate('/join')}
-              className="hidden cursor-pointer items-center gap-1.5 rounded-lg border border-[#EAEAEA] bg-white px-3.5 py-2 text-xs font-semibold whitespace-nowrap text-slate-700 transition hover:bg-slate-50 sm:inline-flex"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#EAEAEA] bg-white px-3 py-2 text-xs font-semibold whitespace-nowrap text-slate-700 transition hover:bg-slate-50 sm:px-3.5"
             >
-              <Smartphone className="h-3.5 w-3.5" />
-              Join via Code
+              <Smartphone className="h-3.5 w-3.5 text-[#7E03FC]" />
+              <span className="hidden sm:inline">Join via Code</span>
+              <span className="sm:hidden">Join</span>
             </button>
             <button
               onClick={handleGoogleLogin}
@@ -505,6 +515,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       <AnimatePresence>
         {showLocalModal && (
           <motion.div
+            key="local-signin-modal"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
@@ -582,6 +593,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           </motion.div>
         )}
       </AnimatePresence>
+
+      <AppleBottomNav
+        activeId="home"
+        onSelect={(id) => {
+          if (id === 'join') onNavigate('/join');
+        }}
+        items={getGuestJoinDockItems()}
+      />
     </div>
   );
 };

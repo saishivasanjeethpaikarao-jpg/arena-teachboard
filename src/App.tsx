@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useEffect, useState, useCallback } from 'react';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
+import { ToastProvider } from './components/ToastProvider';
 import { trackEvent } from './lib/analytics';
 import { getSupabaseClient } from './lib/supabase';
-import type { AuthUser } from './types';
+import type { AuthUser, WorkspaceTab } from './types';
 
 const HomePage = lazy(() => import('./pages/HomePage').then((m) => ({ default: m.HomePage })));
 const JoinPage = lazy(() => import('./pages/JoinPage').then((m) => ({ default: m.JoinPage })));
@@ -18,9 +20,24 @@ const PhoneRoom = lazy(() =>
 function LoadingScreen() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#FBFBFA] text-xs font-medium text-slate-500">
-      Loading Arena AI Teach Board...
+      <div className="flex items-center gap-2.5 rounded-full border border-slate-200/80 bg-white px-4 py-2 shadow-sm">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#7E03FC]" />
+        Loading Arena AI Teach Board...
+      </div>
     </div>
   );
+}
+
+function resolveWorkspaceTab(url: URL): WorkspaceTab {
+  const firstSegment = url.pathname.split('/').filter(Boolean)[0]?.toLowerCase();
+  if (firstSegment === 'library' || firstSegment === 'join' || firstSegment === 'profile') {
+    return firstSegment;
+  }
+  const tabParam = url.searchParams.get('tab')?.toLowerCase();
+  if (tabParam === 'library' || tabParam === 'join' || tabParam === 'profile') {
+    return tabParam;
+  }
+  return 'rooms';
 }
 
 export function App() {
@@ -122,15 +139,15 @@ export function App() {
   const url = new URL(window.location.href);
   const pathParts = url.pathname.split('/').filter(Boolean);
 
-  if (pathParts[0] === 'join') {
-    return (
-      <Suspense fallback={<LoadingScreen />}>
-        <JoinPage key={locationKey} onNavigate={navigate} />
-      </Suspense>
-    );
-  }
+  let routeKey = 'landing';
+  let pageNode: React.ReactNode = null;
 
-  if (pathParts[0] === 'room' && pathParts[1]) {
+  if (pathParts[0] === 'join') {
+    routeKey = 'join';
+    pageNode = (
+      <JoinPage user={user} onNavigate={navigate} />
+    );
+  } else if (pathParts[0] === 'room' && pathParts[1]) {
     const code = pathParts[1].toUpperCase();
     const roleParam = url.searchParams.get('role');
     const isSmallTouchScreen =
@@ -140,65 +157,71 @@ export function App() {
       roleParam !== 'laptop';
 
     if (roleParam === 'phone' || isSmallTouchScreen) {
-      return (
-        <Suspense fallback={<LoadingScreen />}>
-          <PhoneRoom key={`${code}-phone`} code={code} onNavigate={navigate} />
-        </Suspense>
-      );
-    }
-
-    if (!authLoaded) {
-      return <LoadingScreen />;
-    }
-
-    if (!user) {
-      return (
-        <Suspense fallback={<LoadingScreen />}>
-          <LandingPage
-            googleConfigured={googleConfigured}
-            supabaseConfig={supabaseConfig}
-            authPromptMessage={`Sign in with Google to open Room ${code} on your laptop.`}
-            onAuthSuccess={fetchAuth}
-            onNavigate={navigate}
-          />
-        </Suspense>
-      );
-    }
-
-    return (
-      <Suspense fallback={<LoadingScreen />}>
-        <LaptopRoom key={`${code}-laptop`} code={code} onNavigate={navigate} />
-      </Suspense>
-    );
-  }
-
-  if (!authLoaded) {
-    return <LoadingScreen />;
-  }
-
-  if (!user) {
-    return (
-      <Suspense fallback={<LoadingScreen />}>
+      routeKey = `phone-${code}`;
+      pageNode = <PhoneRoom code={code} onNavigate={navigate} />;
+    } else if (!authLoaded) {
+      routeKey = 'loading';
+      pageNode = <LoadingScreen />;
+    } else if (!user) {
+      routeKey = `landing-room-${code}`;
+      pageNode = (
         <LandingPage
-          key={`landing-${locationKey}`}
           googleConfigured={googleConfigured}
           supabaseConfig={supabaseConfig}
+          authPromptMessage={`Sign in with Google to open Room ${code} on your laptop.`}
           onAuthSuccess={fetchAuth}
           onNavigate={navigate}
         />
-      </Suspense>
+      );
+    } else {
+      routeKey = `laptop-${code}`;
+      pageNode = <LaptopRoom code={code} onNavigate={navigate} />;
+    }
+  } else if (!authLoaded) {
+    routeKey = 'loading';
+    pageNode = <LoadingScreen />;
+  } else if (!user) {
+    routeKey = 'landing';
+    pageNode = (
+      <LandingPage
+        googleConfigured={googleConfigured}
+        supabaseConfig={supabaseConfig}
+        onAuthSuccess={fetchAuth}
+        onNavigate={navigate}
+      />
+    );
+  } else {
+    routeKey = 'workspace';
+    pageNode = (
+      <HomePage
+        user={user}
+        initialTab={resolveWorkspaceTab(url)}
+        onUserUpdated={setUser}
+        onLogout={handleLogout}
+        onNavigate={navigate}
+      />
     );
   }
 
   return (
-    <Suspense fallback={<LoadingScreen />}>
-      <HomePage
-        key={`home-${locationKey}`}
-        user={user}
-        onLogout={handleLogout}
-        onNavigate={navigate}
-      />
-    </Suspense>
+    <MotionConfig reducedMotion="user">
+      <ToastProvider>
+        <Suspense fallback={<LoadingScreen />}>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={routeKey}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: 'easeOut' }}
+              className="min-h-screen"
+            >
+              {pageNode}
+            </motion.div>
+          </AnimatePresence>
+        </Suspense>
+      </ToastProvider>
+    </MotionConfig>
   );
 }
 

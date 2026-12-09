@@ -63,6 +63,14 @@ export interface AuthUser {
   name: string;
   avatarUrl: string | null;
   provider: 'google' | 'local';
+  createdAt?: number;
+}
+
+export type WorkspaceTab = 'rooms' | 'library' | 'join' | 'profile';
+
+export interface UserPreferences {
+  defaultPattern: CanvasPattern;
+  defaultLayoutMode: 'single' | 'continuous';
 }
 
 export interface SavedRoomSummary {

@@ -164,6 +164,21 @@ export async function getUserById(id) {
   };
 }
 
+export async function updateUserProfile({ id, name }) {
+  if (!id || !name) return null;
+  if (supabaseAdmin) {
+    const { error } = await supabaseAdmin
+      .from('tb_users')
+      .update({ name })
+      .eq('id', id);
+    if (error) throw new Error(error.message);
+    return await getUserById(id);
+  }
+
+  db.prepare('UPDATE users SET name = ? WHERE id = ?').run(name, id);
+  return await getUserById(id);
+}
+
 export async function insertRoom({ code, ownerId, title }) {
   const now = Date.now();
   if (supabaseAdmin) {
@@ -223,6 +238,7 @@ export async function loadRoomFromDb(code) {
       updatedAt: Number(row.updated_at),
       fileName: row.file_name,
       storagePath: row.storage_path || null,
+      hasFile: Boolean(row.storage_path || fileBuffer),
       fileBuffer,
       fileVersion: row.file_version || 0,
       totalPages: row.total_pages || 0,
@@ -230,6 +246,7 @@ export async function loadRoomFromDb(code) {
       strokesByPage: row.strokes_json || {},
       canvasSettings: { ...DEFAULT_CANVAS_SETTINGS, ...(row.canvas_settings_json || {}) },
       clients: new Map(),
+      lastAccessedAt: Date.now(),
     };
   }
 
@@ -259,6 +276,7 @@ export async function loadRoomFromDb(code) {
     // Use defaults
   }
 
+  const fileBuffer = row.file_blob ? Buffer.from(row.file_blob) : null;
   return {
     code: row.code,
     ownerId: row.owner_id,
@@ -266,14 +284,30 @@ export async function loadRoomFromDb(code) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     fileName: row.file_name,
-    fileBuffer: row.file_blob ? Buffer.from(row.file_blob) : null,
+    hasFile: Boolean(fileBuffer),
+    fileBuffer,
     fileVersion: row.file_version || 0,
     totalPages: row.total_pages || 0,
     currentPage: row.current_page || 1,
     strokesByPage,
     canvasSettings,
     clients: new Map(),
+    lastAccessedAt: Date.now(),
   };
+}
+
+export async function loadRoomFileBuffer(code, storagePath) {
+  if (supabaseAdmin) {
+    const targetPath = storagePath || `rooms/${code}/deck.pdf`;
+    const { data: fileBlob } = await supabaseAdmin.storage
+      .from(BUCKET)
+      .download(targetPath);
+    if (!fileBlob) return null;
+    return Buffer.from(await fileBlob.arrayBuffer());
+  }
+
+  const row = db.prepare('SELECT file_blob FROM rooms WHERE code = ?').get(code);
+  return row && row.file_blob ? Buffer.from(row.file_blob) : null;
 }
 
 export async function saveRoomMetadataAndStrokes(room) {

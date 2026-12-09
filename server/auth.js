@@ -1,10 +1,34 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { getDataDir, getUserById, upsertUser } from './db.js';
+import { getDataDir, getUserById, updateUserProfile, upsertUser } from './db.js';
 
 const COOKIE_NAME = 'arena_tb_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const USER_CACHE_TTL_MS = 60 * 1000; // 1 minute in-memory cache
+const USER_CACHE_MAX = 5000;
+const userCache = new Map();
+
+async function getCachedUser(uid) {
+  if (!uid) return null;
+  const cached = userCache.get(uid);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.user;
+  }
+  const user = await getUserById(uid);
+  if (user) {
+    if (userCache.size >= USER_CACHE_MAX) {
+      const oldestKey = userCache.keys().next().value;
+      if (oldestKey) userCache.delete(oldestKey);
+    }
+    userCache.set(uid, { user, expiresAt: Date.now() + USER_CACHE_TTL_MS });
+  }
+  return user;
+}
+
+function invalidateUserCache(uid) {
+  if (uid) userCache.delete(uid);
+}
 
 function getSessionSecret() {
   if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
@@ -85,7 +109,7 @@ export async function attachUser(req, _res, next) {
     const token = cookies[COOKIE_NAME];
     const payload = verifyToken(token);
     if (payload?.uid) {
-      req.user = await getUserById(payload.uid);
+      req.user = await getCachedUser(payload.uid);
     } else {
       req.user = null;
     }
@@ -161,6 +185,7 @@ export function registerAuthRoutes(app) {
       });
 
       setSessionCookie(res, user.id);
+      invalidateUserCache(user.id);
       res.json({ user });
     } catch (err) {
       console.error('Supabase token verification error:', err);
@@ -229,6 +254,7 @@ export function registerAuthRoutes(app) {
       });
 
       setSessionCookie(res, user.id);
+      invalidateUserCache(user.id);
       res.redirect('/');
     } catch (err) {
       console.error('Google OAuth callback error:', err);
@@ -254,10 +280,30 @@ export function registerAuthRoutes(app) {
       });
 
       setSessionCookie(res, user.id);
+      invalidateUserCache(user.id);
       res.json({ user });
     } catch (err) {
       console.error('Demo auth error:', err);
       res.status(500).json({ error: 'Sign-in failed' });
+    }
+  });
+
+  app.patch('/api/auth/profile', async (req, res) => {
+    if (!req.user) {
+      return res.status(401).json({ error: 'Sign in required' });
+    }
+    const rawName = String(req.body?.name || '').trim();
+    if (!rawName || rawName.length < 2 || rawName.length > 60) {
+      return res.status(400).json({ error: 'Display name must be between 2 and 60 characters.' });
+    }
+    try {
+      const updated = await updateUserProfile({ id: req.user.id, name: rawName });
+      invalidateUserCache(req.user.id);
+      req.user = updated;
+      res.json({ user: updated });
+    } catch (err) {
+      console.error('Profile update error:', err);
+      res.status(500).json({ error: 'Could not update profile.' });
     }
   });
 

@@ -18,6 +18,7 @@ import {
   insertRoom,
   listLibraryItemsByOwner,
   listRoomsByOwner,
+  loadRoomFileBuffer,
   loadRoomFromDb,
   saveRoomFile,
   saveRoomMetadataAndStrokes,
@@ -30,6 +31,7 @@ const __dirname = path.dirname(__filename);
 const distDir = path.resolve(__dirname, '../dist');
 
 const app = express();
+app.set('trust proxy', 1);
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
@@ -37,6 +39,8 @@ const io = new Server(server, {
     methods: ['GET', 'POST'],
   },
   maxHttpBufferSize: 10e6,
+  pingTimeout: 25000,
+  pingInterval: 15000,
 });
 
 const upload = multer({
@@ -45,14 +49,77 @@ const upload = multer({
 });
 
 const PORT = process.env.PORT || 3000;
+const LIBRARY_QUOTA_BYTES =
+  Math.max(50, Number(process.env.LIBRARY_QUOTA_MB) || 500) * 1024 * 1024;
+const MAX_CACHED_FILE_BYTES = 250 * 1024 * 1024;
+const ROOM_IDLE_EVICT_MS = 15 * 60 * 1000;
+const MAX_CONCURRENT_HEAVY_OPS = 4;
+
+// Async route wrapper so transient DB/storage errors never crash Node
+const asyncHandler = (fn) => (req, res, next) =>
+  Promise.resolve(fn(req, res, next)).catch(next);
+
+// Lightweight sliding-window API rate limiter (protects server under 1000+ bursts)
+const rateBuckets = new Map();
+function createRateLimiter({ windowMs, maxRequests, keyPrefix, message }) {
+  return (req, res, next) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
+    const key = `${keyPrefix}:${ip}`;
+    const now = Date.now();
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now - bucket.windowStart > windowMs) {
+      if (rateBuckets.size > 10000) {
+        for (const [k, v] of rateBuckets) {
+          if (now - v.windowStart > windowMs) rateBuckets.delete(k);
+          if (rateBuckets.size <= 5000) break;
+        }
+      }
+      bucket = { windowStart: now, count: 1 };
+      rateBuckets.set(key, bucket);
+      return next();
+    }
+    bucket.count += 1;
+    if (bucket.count > maxRequests) {
+      return res.status(429).json({
+        error: message || 'Too many requests. Please wait a few seconds and try again.',
+        code: 'RATE_LIMITED',
+      });
+    }
+    return next();
+  };
+}
+
+const apiRateLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 400,
+  keyPrefix: 'api',
+  message: 'Too many requests right now. Please pause for a moment and retry.',
+});
+
+// Semaphore to prevent concurrent heavy PDF/PPTX conversions from causing OOM
+let activeHeavyOps = 0;
+function acquireHeavySlot(res) {
+  if (activeHeavyOps >= MAX_CONCURRENT_HEAVY_OPS) {
+    res.status(503).json({
+      error: 'Server is busy processing other decks. Please retry in a few seconds.',
+      code: 'SERVER_BUSY',
+    });
+    return false;
+  }
+  activeHeavyOps += 1;
+  return true;
+}
 
 // In-memory active room cache backed by Supabase / SQLite persistence
 const rooms = new Map();
 const pendingSaveTimers = new Map();
+const inFlightRoomLoads = new Map();
+const inFlightFileLoads = new Map();
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
 function scheduleRoomSave(room) {
+  room.lastAccessedAt = Date.now();
   const existing = pendingSaveTimers.get(room.code);
   if (existing) clearTimeout(existing);
   const timer = setTimeout(() => {
@@ -67,15 +134,96 @@ function scheduleRoomSave(room) {
 async function getRoom(rawCode) {
   const code = String(rawCode || '').toUpperCase();
   if (!code) return null;
-  if (rooms.has(code)) return rooms.get(code);
-
-  const fromDb = await loadRoomFromDb(code);
-  if (fromDb) {
-    rooms.set(code, fromDb);
-    return fromDb;
+  if (rooms.has(code)) {
+    const cached = rooms.get(code);
+    cached.lastAccessedAt = Date.now();
+    return cached;
   }
-  return null;
+
+  if (inFlightRoomLoads.has(code)) {
+    return inFlightRoomLoads.get(code);
+  }
+
+  const loadPromise = loadRoomFromDb(code)
+    .then((fromDb) => {
+      if (fromDb) {
+        fromDb.lastAccessedAt = Date.now();
+        rooms.set(code, fromDb);
+        enforceMemoryBudget();
+      }
+      return fromDb;
+    })
+    .finally(() => {
+      inFlightRoomLoads.delete(code);
+    });
+
+  inFlightRoomLoads.set(code, loadPromise);
+  return loadPromise;
 }
+
+async function ensureRoomFileBuffer(room) {
+  if (!room) return null;
+  room.lastAccessedAt = Date.now();
+  if (room.fileBuffer) return room.fileBuffer;
+  if (!room.hasFile) return null;
+
+  if (inFlightFileLoads.has(room.code)) {
+    return inFlightFileLoads.get(room.code);
+  }
+
+  const promise = loadRoomFileBuffer(room.code, room.storagePath)
+    .then((buf) => {
+      if (buf) {
+        room.fileBuffer = buf;
+        room.hasFile = true;
+        enforceMemoryBudget();
+      }
+      return buf;
+    })
+    .finally(() => {
+      inFlightFileLoads.delete(room.code);
+    });
+
+  inFlightFileLoads.set(room.code, promise);
+  return promise;
+}
+
+function enforceMemoryBudget() {
+  let cachedBytes = 0;
+  for (const r of rooms.values()) {
+    if (r.fileBuffer) cachedBytes += r.fileBuffer.length;
+  }
+  if (cachedBytes <= MAX_CACHED_FILE_BYTES) return;
+
+  // Prefer evicting fileBuffers from rooms with 0 connected clients oldest-first
+  const sorted = [...rooms.values()].sort((a, b) => {
+    const aActive = a.clients?.size ? 1 : 0;
+    const bActive = b.clients?.size ? 1 : 0;
+    if (aActive !== bActive) return aActive - bActive;
+    return (a.lastAccessedAt || 0) - (b.lastAccessedAt || 0);
+  });
+
+  for (const r of sorted) {
+    if (cachedBytes <= MAX_CACHED_FILE_BYTES * 0.75) break;
+    if (r.fileBuffer && !pendingSaveTimers.has(r.code)) {
+      cachedBytes -= r.fileBuffer.length;
+      r.fileBuffer = null;
+    }
+  }
+}
+
+// Sweep idle disconnected rooms periodically so RAM stays bounded over weeks
+setInterval(() => {
+  const cutoff = Date.now() - ROOM_IDLE_EVICT_MS;
+  for (const [code, room] of rooms) {
+    if ((room.clients?.size || 0) === 0 && (room.lastAccessedAt || 0) < cutoff) {
+      if (!pendingSaveTimers.has(code)) {
+        rooms.delete(code);
+      }
+    }
+  }
+  enforceMemoryBudget();
+}, 60 * 1000).unref();
 
 async function generateRoomCode() {
   let code = '';
@@ -114,7 +262,7 @@ function serializeRoom(room) {
     title: room.title || 'Untitled Lesson',
     ownerId: room.ownerId || null,
     fileName: room.fileName,
-    hasFile: Boolean(room.fileBuffer),
+    hasFile: Boolean(room.hasFile || room.fileBuffer),
     fileVersion: room.fileVersion,
     totalPages: room.totalPages,
     currentPage: room.currentPage,
@@ -137,7 +285,8 @@ app.use(
     },
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '2mb' }));
+app.use('/api', apiRateLimiter);
 app.use(attachUser);
 registerAuthRoutes(app);
 
@@ -158,7 +307,12 @@ app.post('/api/analytics/event', (req, res) => {
     analyticsCounters[event] += 1;
   }
   if (event === 'page_view') {
-    analyticsCounters.byPath[reqPath] = (analyticsCounters.byPath[reqPath] || 0) + 1;
+    if (
+      Object.prototype.hasOwnProperty.call(analyticsCounters.byPath, reqPath) ||
+      Object.keys(analyticsCounters.byPath).length < 250
+    ) {
+      analyticsCounters.byPath[reqPath] = (analyticsCounters.byPath[reqPath] || 0) + 1;
+    }
   }
   res.status(204).end();
 });
@@ -175,7 +329,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.6.1', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.7.0', activeRooms: rooms.size });
 });
 
 // Network info for local Wi-Fi QR codes
@@ -206,25 +360,25 @@ async function convertImageToPdf(imgBuffer, ext) {
 }
 
 // List saved rooms for signed-in teacher
-app.get('/api/my-rooms', async (req, res) => {
+app.get('/api/my-rooms', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in to view your saved rooms.' });
   }
   const list = await listRoomsByOwner(req.user.id);
   res.json({ rooms: list });
-});
+}));
 
 // Library endpoints
-app.get('/api/library', async (req, res) => {
+app.get('/api/library', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in to view your Library.' });
   }
   const items = await listLibraryItemsByOwner(req.user.id);
   const totalBytes = items.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
-  res.json({ items, totalBytes });
-});
+  res.json({ items, totalBytes, quotaBytes: LIBRARY_QUOTA_BYTES });
+}));
 
-app.post('/api/library/upload', upload.single('file'), async (req, res) => {
+app.post('/api/library/upload', upload.single('file'), asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in to upload files to your Library.' });
   }
@@ -248,6 +402,7 @@ app.post('/api/library/upload', upload.single('file'), async (req, res) => {
     });
   }
 
+  if (!acquireHeavySlot(res)) return;
   let pdfBuffer = req.file.buffer;
   let totalPages = 1;
   let kind = 'pdf';
@@ -266,6 +421,19 @@ app.post('/api/library/upload', upload.single('file'), async (req, res) => {
     return res.status(400).json({
       error: `Could not process this file (${err.message || 'invalid file'}).`,
     });
+  } finally {
+    activeHeavyOps = Math.max(0, activeHeavyOps - 1);
+  }
+
+  // Enforce Library quota cleanly
+  const existingItems = await listLibraryItemsByOwner(req.user.id);
+  const currentBytes = existingItems.reduce((sum, it) => sum + (it.sizeBytes || 0), 0);
+  if (currentBytes + pdfBuffer.length > LIBRARY_QUOTA_BYTES) {
+    const quotaMb = Math.round(LIBRARY_QUOTA_BYTES / (1024 * 1024));
+    return res.status(413).json({
+      error: `Library storage limit reached (${quotaMb} MB max). Delete old files to free up space.`,
+      code: 'QUOTA_EXCEEDED',
+    });
   }
 
   const item = await insertLibraryItem({
@@ -279,10 +447,10 @@ app.post('/api/library/upload', upload.single('file'), async (req, res) => {
     fileBlob: pdfBuffer,
   });
 
-  res.status(201).json({ item });
-});
+  res.status(201).json({ item, quotaBytes: LIBRARY_QUOTA_BYTES });
+}));
 
-app.get('/api/library/:id/file', async (req, res) => {
+app.get('/api/library/:id/file', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
   }
@@ -293,9 +461,9 @@ app.get('/api/library/:id/file', async (req, res) => {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(item.name)}"`);
   res.send(Buffer.from(item.file_blob));
-});
+}));
 
-app.delete('/api/library/:id', async (req, res) => {
+app.delete('/api/library/:id', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
   }
@@ -304,17 +472,17 @@ app.delete('/api/library/:id', async (req, res) => {
     return res.status(404).json({ error: 'Library item not found' });
   }
   res.json({ ok: true });
-});
+}));
 
 // Create a new room (mandatory teacher login)
-app.post('/api/rooms', async (req, res) => {
+app.post('/api/rooms', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Please sign in with Google to create a teaching room.' });
   }
   const code = await generateRoomCode();
   let title =
     typeof req.body?.title === 'string' && req.body.title.trim()
-      ? req.body.title.trim()
+      ? req.body.title.trim().slice(0, 80)
       : 'Untitled Lesson';
   const ownerId = req.user.id;
   const libraryItemId = req.body?.libraryItemId;
@@ -333,20 +501,36 @@ app.post('/api/rooms', async (req, res) => {
   await insertRoom({ code, ownerId, title });
   const room = await getRoom(code);
 
-  if (libItem) {
+  // Apply optional teacher default canvas preferences if provided
+  const prefs = req.body?.canvasSettings;
+  if (prefs && typeof prefs === 'object') {
+    const validPatterns = ['plain', 'grid', 'dots', 'ruled', 'graph', 'blackboard'];
+    room.canvasSettings = {
+      ...room.canvasSettings,
+      ...(validPatterns.includes(prefs.pattern) ? { pattern: prefs.pattern } : {}),
+      ...(prefs.layoutMode === 'single' || prefs.layoutMode === 'continuous'
+        ? { layoutMode: prefs.layoutMode }
+        : {}),
+    };
+    await saveRoomMetadataAndStrokes(room);
+  }
+
+  if (libItem && libItem.file_blob) {
     room.fileName = libItem.name;
     room.fileBuffer = Buffer.from(libItem.file_blob);
+    room.hasFile = true;
     room.fileVersion = 1;
     room.totalPages = libItem.total_pages || 1;
     room.currentPage = 1;
     await saveRoomFile(room);
+    enforceMemoryBudget();
   }
 
   res.status(201).json(serializeRoom(room));
-});
+}));
 
 // Load a Library file into an existing room
-app.post('/api/rooms/:code/use-library/:id', async (req, res) => {
+app.post('/api/rooms/:code/use-library/:id', asyncHandler(async (req, res) => {
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
@@ -355,7 +539,7 @@ app.post('/api/rooms/:code/use-library/:id', async (req, res) => {
     return res.status(401).json({ error: 'Sign in required' });
   }
   const libItem = await getLibraryItemById(req.params.id);
-  if (!libItem || libItem.owner_id !== req.user.id) {
+  if (!libItem || libItem.owner_id !== req.user.id || !libItem.file_blob) {
     return res.status(404).json({ error: 'Library file not found' });
   }
 
@@ -364,28 +548,30 @@ app.post('/api/rooms/:code/use-library/:id', async (req, res) => {
     room.title = libItem.name.replace(/\.(pdf|pptx|png|jpe?g)$/i, '');
   }
   room.fileBuffer = Buffer.from(libItem.file_blob);
+  room.hasFile = true;
   room.fileVersion += 1;
   room.currentPage = 1;
   room.totalPages = libItem.total_pages || 1;
   room.strokesByPage = {};
 
   await saveRoomFile(room);
+  enforceMemoryBudget();
   const state = serializeRoom(room);
   io.to(room.code).emit('file-updated', state);
   res.json(state);
-});
+}));
 
 // Get room metadata
-app.get('/api/rooms/:code', async (req, res) => {
+app.get('/api/rooms/:code', asyncHandler(async (req, res) => {
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
   }
   res.json(serializeRoom(room));
-});
+}));
 
 // Rename a saved room
-app.patch('/api/rooms/:code', async (req, res) => {
+app.patch('/api/rooms/:code', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
   }
@@ -404,24 +590,29 @@ app.patch('/api/rooms/:code', async (req, res) => {
     io.to(code).emit('room-state', serializeRoom(room));
   }
   res.json({ ok: true, title });
-});
+}));
 
 // Delete a saved room
-app.delete('/api/rooms/:code', async (req, res) => {
+app.delete('/api/rooms/:code', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
   }
   const code = req.params.code.toUpperCase();
+  const pending = pendingSaveTimers.get(code);
+  if (pending) {
+    clearTimeout(pending);
+    pendingSaveTimers.delete(code);
+  }
   const ok = await deleteRoomByOwner(code, req.user.id);
   if (!ok) {
     return res.status(404).json({ error: 'Room not found or not owned by you' });
   }
   rooms.delete(code);
   res.json({ ok: true });
-});
+}));
 
 // Upload a PDF or PPTX file to a room (requires signed-in teacher)
-app.post('/api/rooms/:code/upload', upload.single('file'), async (req, res) => {
+app.post('/api/rooms/:code/upload', upload.single('file'), asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in with Google to upload files.' });
   }
@@ -453,24 +644,29 @@ app.post('/api/rooms/:code/upload', upload.single('file'), async (req, res) => {
     });
   }
 
+  if (!acquireHeavySlot(res)) return;
   let pdfBuffer = req.file.buffer;
   let totalPages = 0;
 
-  if (isPptx) {
-    try {
-      pdfBuffer = await convertPptxToPdf(req.file.buffer);
-    } catch (err) {
-      return res.status(400).json({
-        error: `Could not read this PPTX file (${err.message}). Try exporting it as a PDF first.`,
-      });
-    }
-  }
-
   try {
-    const parsed = await PDFDocument.load(pdfBuffer);
-    totalPages = parsed.getPageCount();
-  } catch {
-    return res.status(400).json({ error: 'Invalid or corrupted PDF file.' });
+    if (isPptx) {
+      try {
+        pdfBuffer = await convertPptxToPdf(req.file.buffer);
+      } catch (err) {
+        return res.status(400).json({
+          error: `Could not read this PPTX file (${err.message}). Try exporting it as a PDF first.`,
+        });
+      }
+    }
+
+    try {
+      const parsed = await PDFDocument.load(pdfBuffer);
+      totalPages = parsed.getPageCount();
+    } catch {
+      return res.status(400).json({ error: 'Invalid or corrupted PDF file.' });
+    }
+  } finally {
+    activeHeavyOps = Math.max(0, activeHeavyOps - 1);
   }
 
   room.fileName = req.file.originalname;
@@ -478,26 +674,32 @@ app.post('/api/rooms/:code/upload', upload.single('file'), async (req, res) => {
     room.title = req.file.originalname.replace(/\.(pdf|pptx)$/i, '');
   }
   room.fileBuffer = pdfBuffer;
+  room.hasFile = true;
   room.fileVersion += 1;
   room.currentPage = 1;
   room.totalPages = totalPages;
   room.strokesByPage = {};
 
   await saveRoomFile(room);
+  enforceMemoryBudget();
 
-  // Auto-save uploaded file to signed-in teacher's Library
+  // Auto-save uploaded file to signed-in teacher's Library if within quota
   if (req.user) {
     try {
-      await insertLibraryItem({
-        id: crypto.randomUUID(),
-        ownerId: req.user.id,
-        name: req.file.originalname,
-        kind: isPptx ? 'pptx' : 'pdf',
-        mimeType: 'application/pdf',
-        sizeBytes: pdfBuffer.length,
-        totalPages,
-        fileBlob: pdfBuffer,
-      });
+      const existingItems = await listLibraryItemsByOwner(req.user.id);
+      const currentBytes = existingItems.reduce((sum, it) => sum + (it.sizeBytes || 0), 0);
+      if (currentBytes + pdfBuffer.length <= LIBRARY_QUOTA_BYTES) {
+        await insertLibraryItem({
+          id: crypto.randomUUID(),
+          ownerId: req.user.id,
+          name: req.file.originalname,
+          kind: isPptx ? 'pptx' : 'pdf',
+          mimeType: 'application/pdf',
+          sizeBytes: pdfBuffer.length,
+          totalPages,
+          fileBlob: pdfBuffer,
+        });
+      }
     } catch {
       // Non-fatal if library auto-save fails
     }
@@ -506,18 +708,19 @@ app.post('/api/rooms/:code/upload', upload.single('file'), async (req, res) => {
   const state = serializeRoom(room);
   io.to(room.code).emit('file-updated', state);
   res.json(state);
-});
+}));
 
 // Add a blank whiteboard slide to the room (works from both laptop and connected phone)
-app.post('/api/rooms/:code/blank-page', async (req, res) => {
+app.post('/api/rooms/:code/blank-page', asyncHandler(async (req, res) => {
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
   }
 
   try {
-    const pdfDoc = room.fileBuffer
-      ? await PDFDocument.load(room.fileBuffer)
+    const existingBuf = await ensureRoomFileBuffer(room);
+    const pdfDoc = existingBuf
+      ? await PDFDocument.load(existingBuf)
       : await PDFDocument.create();
 
     const page = pdfDoc.addPage([960, 540]);
@@ -531,6 +734,7 @@ app.post('/api/rooms/:code/blank-page', async (req, res) => {
 
     const outBytes = await pdfDoc.save();
     room.fileBuffer = Buffer.from(outBytes);
+    room.hasFile = true;
     if (!room.fileName) {
       room.fileName = 'whiteboard-notes.pdf';
     }
@@ -539,6 +743,7 @@ app.post('/api/rooms/:code/blank-page', async (req, res) => {
     room.currentPage = room.totalPages;
 
     await saveRoomFile(room);
+    enforceMemoryBudget();
 
     const state = serializeRoom(room);
     io.to(room.code).emit('file-updated', state);
@@ -547,15 +752,16 @@ app.post('/api/rooms/:code/blank-page', async (req, res) => {
     console.error('Blank page error:', err);
     res.status(500).json({ error: 'Failed to add blank slide.' });
   }
-});
+}));
 
 // Delete a specific slide/page from a room (PDF, PPTX, or blank slide)
-app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
+app.delete('/api/rooms/:code/pages/:pageNumber', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in with Google to delete slides.' });
   }
   const room = await getRoom(req.params.code);
-  if (!room || !room.fileBuffer) {
+  const existingBuf = await ensureRoomFileBuffer(room);
+  if (!room || !existingBuf) {
     return res.status(404).json({ error: 'Room or file not found' });
   }
 
@@ -565,7 +771,7 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
   }
 
   try {
-    const pdfDoc = await PDFDocument.load(room.fileBuffer);
+    const pdfDoc = await PDFDocument.load(existingBuf);
     const pageCount = pdfDoc.getPageCount();
     if (targetPage > pageCount) {
       return res.status(400).json({ error: 'Page number out of range' });
@@ -573,6 +779,7 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
 
     if (pageCount === 1) {
       room.fileBuffer = null;
+      room.hasFile = false;
       room.fileName = null;
       room.fileVersion += 1;
       room.totalPages = 0;
@@ -582,6 +789,7 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
       pdfDoc.removePage(targetPage - 1);
       const outBytes = await pdfDoc.save();
       room.fileBuffer = Buffer.from(outBytes);
+      room.hasFile = true;
       room.fileVersion += 1;
       room.totalPages = pdfDoc.getPageCount();
       room.currentPage = Math.min(room.currentPage, room.totalPages);
@@ -599,6 +807,7 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
     }
 
     await saveRoomFile(room);
+    enforceMemoryBudget();
     const state = serializeRoom(room);
     io.to(room.code).emit('file-updated', state);
     res.json(state);
@@ -606,10 +815,10 @@ app.delete('/api/rooms/:code/pages/:pageNumber', async (req, res) => {
     console.error('Delete page error:', err);
     res.status(500).json({ error: 'Failed to delete slide.' });
   }
-});
+}));
 
 // Change current slide via HTTP (guarantees slide sync even during socket reconnects)
-app.post('/api/rooms/:code/page', async (req, res) => {
+app.post('/api/rooms/:code/page', asyncHandler(async (req, res) => {
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
@@ -619,15 +828,15 @@ app.post('/api/rooms/:code/page', async (req, res) => {
   scheduleRoomSave(room);
   io.to(room.code).emit('page-changed', { page: room.currentPage });
   res.json({ page: room.currentPage });
-});
+}));
 
 // Serve the uploaded PDF for a room (supports Range requests for fast multi-page streaming)
-app.get('/api/rooms/:code/file', async (req, res) => {
+app.get('/api/rooms/:code/file', asyncHandler(async (req, res) => {
   const room = await getRoom(req.params.code);
-  if (!room || !room.fileBuffer) {
+  const buf = await ensureRoomFileBuffer(room);
+  if (!room || !buf) {
     return res.status(404).json({ error: 'File not found' });
   }
-  const buf = room.fileBuffer;
   const total = buf.length;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Accept-Ranges', 'bytes');
@@ -653,7 +862,7 @@ app.get('/api/rooms/:code/file', async (req, res) => {
 
   res.setHeader('Content-Length', total);
   res.send(buf);
-});
+}));
 
 // Socket.IO real-time sync
 io.on('connection', (socket) => {
@@ -819,15 +1028,34 @@ io.on('connection', (socket) => {
   });
 });
 
-// Serve built frontend in production / preview mode
+// Serve built frontend in production / preview mode with aggressive asset edge caching
 if (fs.existsSync(distDir)) {
-  app.use(express.static(distDir));
+  const assetsDir = path.join(distDir, 'assets');
+  if (fs.existsSync(assetsDir)) {
+    app.use(
+      '/assets',
+      express.static(assetsDir, {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+  }
+  app.use(
+    express.static(distDir, {
+      setHeaders: (res, filePath) => {
+        if (filePath.endsWith('index.html')) {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
   app.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(distDir, 'index.html'));
   });
 }
 
-// JSON error handler (e.g. multer file size limits)
+// JSON error handler (e.g. multer file size limits or transient DB failures)
 app.use((err, _req, res, _next) => {
   if (err && err.code === 'LIMIT_FILE_SIZE') {
     return res.status(413).json({
@@ -835,9 +1063,44 @@ app.use((err, _req, res, _next) => {
     });
   }
   if (err) {
-    return res.status(400).json({ error: err.message || 'Upload error' });
+    const status = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
+    if (status >= 500) {
+      console.error('Unhandled request error:', err);
+    }
+    return res.status(status).json({
+      error: err.message || 'Server encountered an unexpected error. Please try again.',
+    });
   }
   res.status(500).json({ error: 'Internal server error' });
+});
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled Promise Rejection prevented crash:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught Exception prevented crash:', err);
+});
+
+async function flushAllPendingSaves() {
+  for (const [code, timer] of pendingSaveTimers) {
+    clearTimeout(timer);
+    pendingSaveTimers.delete(code);
+    const room = rooms.get(code);
+    if (room) {
+      await saveRoomMetadataAndStrokes(room).catch(() => {});
+    }
+  }
+}
+
+process.once('SIGTERM', async () => {
+  await flushAllPendingSaves();
+  server.close(() => process.exit(0));
+});
+
+process.once('SIGINT', async () => {
+  await flushAllPendingSaves();
+  process.exit(0);
 });
 
 server.listen(PORT, '0.0.0.0', () => {

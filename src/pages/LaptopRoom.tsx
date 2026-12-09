@@ -34,6 +34,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ArenaLogo } from '../components/ArenaLogo';
+import { useToast } from '../components/ToastProvider';
 import { trackEvent } from '../lib/analytics';
 import { CanvasSettingsModal } from '../components/CanvasSettingsModal';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
@@ -52,6 +53,7 @@ interface LaptopRoomProps {
 }
 
 export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
+  const { toast, confirm } = useToast();
   const {
     connected,
     error,
@@ -139,7 +141,9 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       })
       .catch((err) => {
         console.error('Failed to load PDF:', err);
-        setUploadError('Could not render this PDF file.');
+        const msg = 'Could not render this PDF file.';
+        setUploadError(msg);
+        toast.error('Render Error', msg);
       });
 
     return () => {
@@ -168,11 +172,20 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     setEditingTitle(false);
     const trimmed = titleDraft.trim();
     if (!trimmed || trimmed === roomState?.title) return;
-    await fetch(`/api/rooms/${code}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: trimmed }),
-    }).catch(() => {});
+    try {
+      const res = await fetch(`/api/rooms/${code}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: trimmed }),
+      });
+      if (res.ok) {
+        toast.success('Lesson Renamed', trimmed);
+      } else {
+        toast.error('Rename Failed', 'Could not save lesson title.');
+      }
+    } catch {
+      toast.error('Network Error', 'Could not save lesson title.');
+    }
   };
 
   const currentPage = roomState?.currentPage || 1;
@@ -259,15 +272,18 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     setUploadError(null);
     const lowerName = file.name.toLowerCase();
     if (lowerName.endsWith('.ppt')) {
-      setUploadError(
-        'Legacy .ppt files cannot be opened directly. Please save as .pptx or export as PDF first.'
-      );
+      const msg =
+        'Legacy .ppt files cannot be opened directly. Please save as .pptx or export as PDF first.';
+      setUploadError(msg);
+      toast.error('Unsupported Format', msg);
       return;
     }
     const isPdf = lowerName.endsWith('.pdf') || file.type === 'application/pdf';
     const isPptx = lowerName.endsWith('.pptx');
     if (!isPdf && !isPptx) {
-      setUploadError('Unsupported file type. Please select a PDF (.pdf) or PowerPoint (.pptx) file.');
+      const msg = 'Unsupported file type. Please select a PDF (.pdf) or PowerPoint (.pptx) file.';
+      setUploadError(msg);
+      toast.error('Unsupported File', msg);
       return;
     }
 
@@ -281,12 +297,17 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       });
       const data = await res.json();
       if (!res.ok) {
-        setUploadError(data.error || 'Upload failed');
+        const msg = data.error || 'Upload failed';
+        setUploadError(msg);
+        toast.error('Upload Failed', msg);
       } else {
         trackEvent('file_uploaded');
+        toast.success('Slides Loaded', `${file.name} (${data.totalPages || 1} pages) ready.`);
       }
     } catch {
-      setUploadError('Network error while uploading file.');
+      const msg = 'Network error while uploading file.';
+      setUploadError(msg);
+      toast.error('Network Error', msg);
     } finally {
       setUploading(false);
     }
@@ -297,28 +318,47 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     setAddingBlank(true);
     try {
       const res = await fetch(`/api/rooms/${code}/blank-page`, { method: 'POST' });
+      const data = await res.json();
       if (!res.ok) {
-        const data = await res.json();
-        setUploadError(data.error || 'Could not add blank slide.');
+        const msg = data.error || 'Could not add blank slide.';
+        setUploadError(msg);
+        toast.error('Action Failed', msg);
+      } else {
+        toast.success('Work Done', `Blank Slide ${data.totalPages} added.`);
       }
     } catch {
-      setUploadError('Network error while adding blank slide.');
+      const msg = 'Network error while adding blank slide.';
+      setUploadError(msg);
+      toast.error('Network Error', msg);
     } finally {
       setAddingBlank(false);
     }
   };
 
   const handleDeleteSlide = async (pageNum: number) => {
+    const ok = await confirm({
+      title: `Delete Slide ${pageNum}?`,
+      message: 'This removes the slide and its annotations from the lesson.',
+      confirmLabel: 'Delete Slide',
+      destructive: true,
+    });
+    if (!ok) return;
     try {
       const res = await fetch(`/api/rooms/${code}/pages/${pageNum}`, {
         method: 'DELETE',
       });
       if (!res.ok) {
         const data = await res.json();
-        setUploadError(data.error || 'Could not delete slide.');
+        const msg = data.error || 'Could not delete slide.';
+        setUploadError(msg);
+        toast.error('Delete Failed', msg);
+      } else {
+        toast.success('Work Done', `Slide ${pageNum} deleted.`);
       }
     } catch {
-      setUploadError('Network error while deleting slide.');
+      const msg = 'Network error while deleting slide.';
+      setUploadError(msg);
+      toast.error('Network Error', msg);
     }
   };
 
@@ -328,14 +368,18 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     try {
       const res = await fetch('/api/library');
       if (res.status === 401) {
-        setLibraryError('Sign in on the Home page to access your saved Library.');
+        const msg = 'Sign in on the Home page to access your saved Library.';
+        setLibraryError(msg);
+        toast.error('Sign In Required', msg);
         setLibraryItems([]);
         return;
       }
       const data = await res.json();
       setLibraryItems(data.items || []);
     } catch {
-      setLibraryError('Could not load Library.');
+      const msg = 'Could not load Library.';
+      setLibraryError(msg);
+      toast.error('Network Error', msg);
     }
   };
 
@@ -346,12 +390,18 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       const res = await fetch(`/api/rooms/${code}/use-library/${itemId}`, {
         method: 'POST',
       });
+      const data = await res.json();
       if (!res.ok) {
-        const data = await res.json();
-        setUploadError(data.error || 'Could not load Library file.');
+        const msg = data.error || 'Could not load Library file.';
+        setUploadError(msg);
+        toast.error('Load Failed', msg);
+      } else {
+        toast.success('Deck Loaded', `${data.fileName || 'Library file'} ready on canvas.`);
       }
     } catch {
-      setUploadError('Network error loading Library file.');
+      const msg = 'Network error loading Library file.';
+      setUploadError(msg);
+      toast.error('Network Error', msg);
     } finally {
       setUploading(false);
     }
@@ -368,9 +418,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         canvasSettings.docScale
       );
       trackEvent('pdf_exported');
+      toast.success('PDF Exported', 'Your annotated slides are downloaded and ready for students.');
     } catch (err) {
       console.error(err);
-      setUploadError('Failed to export annotated PDF.');
+      const msg = 'Failed to export annotated PDF.';
+      setUploadError(msg);
+      toast.error('Export Failed', msg);
     } finally {
       setExporting(false);
     }
@@ -443,9 +496,14 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const phoneJoinUrl = `${joinOrigin}/room/${code}?role=phone`;
 
   const handleCopyLink = async () => {
-    await navigator.clipboard.writeText(phoneJoinUrl);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1800);
+    try {
+      await navigator.clipboard.writeText(phoneJoinUrl);
+      setCopied(true);
+      toast.success('Join Link Copied', 'Open this link on your phone to write live.');
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      toast.error('Copy Failed', 'Please select and copy the URL manually.');
+    }
   };
 
   if (error) {
