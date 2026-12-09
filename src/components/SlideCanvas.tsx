@@ -1,7 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Lock } from 'lucide-react';
 import type { PDFDocProxy } from '../lib/pdfRenderer';
-import { renderPdfPageToCanvas, renderStrokesToCanvas } from '../lib/pdfRenderer';
+import {
+  prefetchPdfPage,
+  renderPdfPageToCanvas,
+  renderStrokesToCanvas,
+} from '../lib/pdfRenderer';
 import type { CanvasSettings, Point, Stroke, StrokeTool, ViewportState } from '../types';
 
 interface SlideCanvasProps {
@@ -181,28 +185,28 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       }
       pdfTargetW = Math.max(100, Math.floor(pdfTargetW));
 
-      // Render PDF once at 2.5x resolution (capped below 4096px for iOS Safari safety)
-      // so GPU zoom up to 250% stays razor-sharp on 1080p & 4K screens
-      const sharpMultiplier = Math.min(2.5, 3200 / Math.max(1, pdfTargetW * (window.devicePixelRatio || 1)));
-
+      // Render PDF at QHD/4K floor (>= 1600px wide, up to 3400px) so portrait PDFs
+      // and PPTX slides stay crystal clear at 100% and 250% zoom
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
         renderTaskRef.current = null;
       }
 
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
       await renderPdfPageToCanvas(
         pdf,
         safePage,
         bgCanvasRef.current,
-        pdfTargetW * sharpMultiplier,
+        pdfTargetW,
         (task) => {
           renderTaskRef.current = task;
-        }
+        },
+        isMobile ? 1400 : 1800
       );
 
       if (cancelled) return;
-      bgCanvasRef.current.style.width = `${pdfTargetW}px`;
-      bgCanvasRef.current.style.height = `${Math.round(pdfTargetW / pdfAspect)}px`;
+      // Silently warm next page in background for instant slide flips
+      prefetchPdfPage(pdf, safePage + 1);
 
       setStageSize({ width: fitStageW, height: fitStageH });
 

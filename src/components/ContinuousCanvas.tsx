@@ -54,18 +54,19 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
   onViewportChange,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(pageNum <= 2);
+  const [visible, setVisible] = useState(pageNum === 1);
 
   useEffect(() => {
     const el = hostRef.current;
     if (!el) return;
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
     const observer = new IntersectionObserver(
       (entries) => {
         if (entries[0]) {
           setVisible(entries[0].isIntersecting);
         }
       },
-      { rootMargin: '700px 0px' }
+      { rootMargin: isMobile ? '260px 0px' : '550px 0px' }
     );
     observer.observe(el);
     return () => observer.disconnect();

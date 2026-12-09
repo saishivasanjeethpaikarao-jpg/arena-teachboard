@@ -26,14 +26,20 @@ export async function renderPdfPageToCanvas(
   pageNumber: number,
   canvas: HTMLCanvasElement,
   targetCssWidth: number,
-  onRenderTask?: (task: pdfjsLib.RenderTask) => void
+  onRenderTask?: (task: pdfjsLib.RenderTask) => void,
+  minPixelWidth = 1600
 ): Promise<{ cssWidth: number; cssHeight: number }> {
   const page = await pdf.getPage(pageNumber);
   const baseViewport = page.getViewport({ scale: 1 });
   const scale = targetCssWidth / baseViewport.width;
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const desiredPixelWidth = Math.min(
+    3600,
+    Math.max(minPixelWidth, Math.round(targetCssWidth * dpr))
+  );
+  const renderScale = desiredPixelWidth / baseViewport.width;
 
-  const viewport = page.getViewport({ scale: scale * dpr });
+  const viewport = page.getViewport({ scale: renderScale });
   const cssWidth = Math.round(baseViewport.width * scale);
   const cssHeight = Math.round(baseViewport.height * scale);
 
@@ -45,6 +51,8 @@ export async function renderPdfPageToCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return { cssWidth, cssHeight };
 
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   const renderTask = page.render({
     canvasContext: ctx,
@@ -54,6 +62,15 @@ export async function renderPdfPageToCanvas(
   await renderTask.promise;
 
   return { cssWidth, cssHeight };
+}
+
+export async function prefetchPdfPage(pdf: PDFDocProxy, pageNumber: number): Promise<void> {
+  if (pageNumber < 1 || pageNumber > pdf.numPages) return;
+  try {
+    await pdf.getPage(pageNumber);
+  } catch {
+    // Non-fatal prefetch
+  }
 }
 
 export function drawStroke(

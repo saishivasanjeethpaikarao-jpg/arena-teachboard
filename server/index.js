@@ -129,7 +129,14 @@ function serializeRoom(room) {
   };
 }
 
-app.use(compression());
+app.use(
+  compression({
+    filter: (req, res) => {
+      if (req.path.endsWith('/file')) return false;
+      return compression.filter(req, res);
+    },
+  })
+);
 app.use(express.json());
 app.use(attachUser);
 registerAuthRoutes(app);
@@ -168,7 +175,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.6.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.6.1', activeRooms: rooms.size });
 });
 
 // Network info for local Wi-Fi QR codes
@@ -624,7 +631,10 @@ app.get('/api/rooms/:code/file', async (req, res) => {
   const total = buf.length;
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.setHeader(
+    'Cache-Control',
+    req.query.v ? 'public, max-age=31536000, immutable' : 'private, max-age=3600'
+  );
 
   const range = req.headers.range;
   if (range) {
