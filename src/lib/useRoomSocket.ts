@@ -43,9 +43,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         const data: RoomState = await res.json();
         if (!cancelled) {
           setRoomState(data);
-          // Phone keeps its own viewport (starts at 100%); the room's
-          // viewport only applies to the laptop.
-          if (data.viewport && role !== 'phone') setViewport(data.viewport);
+          if (data.viewport) setViewport(data.viewport);
         }
       } catch {
         // Ignore transient offline error
@@ -86,7 +84,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('room-state', (state: RoomState) => {
       setRoomState(state);
-      if (state.viewport && role !== 'phone') setViewport(state.viewport);
+      if (state.viewport) setViewport(state.viewport);
     });
 
     socket.on('file-updated', (state: RoomState) => {
@@ -182,9 +180,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     );
 
     socket.on('viewport-updated', ({ viewport: vp }: { viewport: ViewportState }) => {
-      // Phone keeps a local viewport, so the laptop moving never yanks
-      // the writer's view mid-stroke.
-      if (role !== 'phone') setViewport(vp);
+      setViewport(vp);
     });
 
     socket.on(
@@ -374,16 +370,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
           panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
           panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
         };
-        // Phone viewport stays local: no emit, so pinching/panning on the
-        // phone never moves the laptop (and kills the per-frame socket
-        // storm that made zoom hang).
-        if (role !== 'phone') {
-          socketRef.current?.emit('viewport-update', { code: roomCode, viewport: clamped });
-        }
+        socketRef.current?.emit('viewport-update', { code: roomCode, viewport: clamped });
         return clamped;
       });
     },
-    [roomCode, role]
+    [roomCode]
   );
 
   return {
