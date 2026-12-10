@@ -127,6 +127,15 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const batchTimerRef = useRef<number | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
 
+  // Zoom the user has settled on (300ms after the pinch/wheel stops). The PDF
+  // re-rasters at this zoom so it stays crystal clear when zoomed in.
+  const [settledZoom, setSettledZoom] = useState(1);
+  const zoomSettleTimerRef = useRef<number | null>(null);
+  // Coalesced pinch/wheel zoom: only the latest zoom per animation frame
+  // reaches the viewport, instead of one update per touchmove.
+  const pendingZoomRef = useRef<number | null>(null);
+  const zoomRafRef = useRef<number | null>(null);
+
   const docScale = Math.max(0.55, Math.min(1, canvasSettings.docScale ?? 0.85));
   const isFullSlide = docScale >= 0.99;
 
@@ -144,6 +153,35 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  // Track the settled zoom: 300ms after the user stops pinching/wheeling, the
+  // zoom is "settled" and the PDF re-rasters at that level. Nothing re-renders
+  // during the gesture itself, so the pinch stays smooth.
+  useEffect(() => {
+    if (zoomSettleTimerRef.current !== null) {
+      window.clearTimeout(zoomSettleTimerRef.current);
+    }
+    zoomSettleTimerRef.current = window.setTimeout(() => {
+      zoomSettleTimerRef.current = null;
+      setSettledZoom(viewport.zoom);
+    }, 300);
+    return () => {
+      if (zoomSettleTimerRef.current !== null) {
+        window.clearTimeout(zoomSettleTimerRef.current);
+      }
+    };
+  }, [viewport.zoom]);
+
+  // Drop any in-flight zoom frame/timer on unmount.
+  useEffect(
+    () => () => {
+      if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current);
+      if (zoomSettleTimerRef.current !== null) {
+        window.clearTimeout(zoomSettleTimerRef.current);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -185,8 +223,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       }
       pdfTargetW = Math.max(100, Math.floor(pdfTargetW));
 
-      // Render PDF at QHD/4K floor (>= 1600px wide, up to 3400px) so portrait PDFs
-      // and PPTX slides stay crystal clear at 100% and 250% zoom
+      // Render PDF at a high floor (mobile 1400px / desktop 1800px) so it stays
+      // sharp at 100% zoom. When the user has zoomed in, re-raster at the
+      // settled zoom level (only once the pinch ends, never during it) so text
+      // stays crystal clear at 250% zoom too — the CSS transform alone would
+      // just stretch the 100% raster and look blurry.
+      const renderZoom = settledZoom >= 1.25 ? settledZoom : 1;
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
         renderTaskRef.current = null;
@@ -201,7 +243,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         (task) => {
           renderTaskRef.current = task;
         },
-        isMobile ? 1400 : 1800
+        isMobile ? 1400 : 1800,
+        renderZoom
       );
 
       if (cancelled) return;
@@ -228,7 +271,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [pdf, pageNumber, containerSize, docScale, isFullSlide]);
+  }, [pdf, pageNumber, containerSize, docScale, isFullSlide, settledZoom]);
 
   useEffect(() => {
     if (!drawCanvasRef.current || stageSize.width === 0) return;
@@ -380,14 +423,48 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     onStrokeEnd?.(completed);
   };
 
+  // Coalesce rapid zoom changes to one viewport update per animation frame.
+  // A pinch fires a touchmove on nearly every frame, and each one used to
+  // trigger a state update + socket emit — that flood is what made zooming
+  // jittery and laggy. Now only the latest zoom per frame goes through.
+  const scheduleZoom = useCallback(
+    (nextZoom: number) => {
+      pendingZoomRef.current = Math.max(
+        0.5,
+        Math.min(2.5, Number(nextZoom.toFixed(2)))
+      );
+      if (zoomRafRef.current !== null) return;
+      zoomRafRef.current = requestAnimationFrame(() => {
+        zoomRafRef.current = null;
+        const z = pendingZoomRef.current;
+        pendingZoomRef.current = null;
+        if (z !== null && onViewportChange) {
+          onViewportChange((prev) => ({ ...prev, zoom: z }));
+        }
+      });
+    },
+    [onViewportChange]
+  );
+
+  // Apply any zoom still waiting for its frame (e.g. when the pinch ends).
+  const flushPendingZoom = useCallback(() => {
+    if (zoomRafRef.current !== null) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    const z = pendingZoomRef.current;
+    pendingZoomRef.current = null;
+    if (z !== null && onViewportChange) {
+      onViewportChange((prev) => ({ ...prev, zoom: z }));
+    }
+  }, [onViewportChange]);
+
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!onViewportChange || !e.ctrlKey) return;
     e.preventDefault();
     const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    onViewportChange((prev) => ({
-      ...prev,
-      zoom: Math.max(0.5, Math.min(2.5, Number((prev.zoom + delta).toFixed(2)))),
-    }));
+    const base = pendingZoomRef.current ?? viewport.zoom;
+    scheduleZoom(base + delta);
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -405,11 +482,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       const dist = Math.hypot(dx, dy);
       if (pinchStartRef.current.dist > 10) {
         const ratio = dist / pinchStartRef.current.dist;
-        const nextZoom = Math.max(
-          0.5,
-          Math.min(2.5, Number((pinchStartRef.current.zoom * ratio).toFixed(2)))
-        );
-        onViewportChange((prev) => ({ ...prev, zoom: nextZoom }));
+        scheduleZoom(pinchStartRef.current.zoom * ratio);
       }
     }
   };
@@ -417,6 +490,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
     if (e.touches.length < 2) {
       pinchStartRef.current = null;
+      // Apply the final pinch zoom straight away so the last frame is not lost.
+      flushPendingZoom();
     }
   };
 

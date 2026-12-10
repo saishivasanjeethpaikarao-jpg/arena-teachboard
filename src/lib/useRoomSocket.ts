@@ -26,6 +26,48 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     panX: 0,
     panY: 0,
   });
+  // Latest viewport, mirrored in a ref so updateViewport can resolve a
+  // functional updater against the current value without waiting for a render.
+  const viewportRef = useRef<ViewportState>({ zoom: 1, panX: 0, panY: 0 });
+  useEffect(() => {
+    viewportRef.current = viewport;
+  }, [viewport]);
+
+  // Socket emit throttle for viewport updates (pinch / pan / wheel): the local
+  // state updates instantly so the gesture feels smooth, but the socket only
+  // carries at most one update per 100ms, with a trailing emit so the final
+  // zoom/pan always reaches the other screen. Emitting on every touchmove
+  // flooded the socket and made zooming laggy on both screens.
+  const lastViewportEmitRef = useRef(0);
+  const pendingViewportRef = useRef<ViewportState | null>(null);
+  const viewportEmitTimerRef = useRef<number | null>(null);
+  const emitViewportThrottled = useCallback(
+    (vp: ViewportState) => {
+      const now = Date.now();
+      const elapsed = now - lastViewportEmitRef.current;
+      if (elapsed >= 100) {
+        lastViewportEmitRef.current = now;
+        socketRef.current?.emit('viewport-update', { code: roomCode, viewport: vp });
+        return;
+      }
+      pendingViewportRef.current = vp;
+      if (viewportEmitTimerRef.current === null) {
+        viewportEmitTimerRef.current = window.setTimeout(() => {
+          viewportEmitTimerRef.current = null;
+          const pending = pendingViewportRef.current;
+          pendingViewportRef.current = null;
+          if (pending) {
+            lastViewportEmitRef.current = Date.now();
+            socketRef.current?.emit('viewport-update', {
+              code: roomCode,
+              viewport: pending,
+            });
+          }
+        }, 100 - elapsed);
+      }
+    },
+    [roomCode]
+  );
   const [remotePresent, setRemotePresent] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -362,19 +404,19 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const updateViewport = useCallback(
     (nextOrUpdater: ViewportState | ((prev: ViewportState) => ViewportState)) => {
-      setViewport((prev) => {
-        const next =
-          typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
-        const clamped: ViewportState = {
-          zoom: Math.max(0.5, Math.min(2.5, Number(next.zoom) || 1)),
-          panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
-          panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
-        };
-        socketRef.current?.emit('viewport-update', { code: roomCode, viewport: clamped });
-        return clamped;
-      });
+      const prev = viewportRef.current;
+      const next =
+        typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
+      const clamped: ViewportState = {
+        zoom: Math.max(0.5, Math.min(2.5, Number(next.zoom) || 1)),
+        panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
+        panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
+      };
+      viewportRef.current = clamped;
+      setViewport(clamped);
+      emitViewportThrottled(clamped);
     },
-    [roomCode]
+    [roomCode, emitViewportThrottled]
   );
 
   return {

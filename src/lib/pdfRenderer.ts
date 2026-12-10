@@ -27,15 +27,19 @@ export async function renderPdfPageToCanvas(
   canvas: HTMLCanvasElement,
   targetCssWidth: number,
   onRenderTask?: (task: pdfjsLib.RenderTask) => void,
-  minPixelWidth = 1600
+  minPixelWidth = 1600,
+  // extraScale multiplies the raster resolution without changing the CSS size:
+  // pass the settled zoom level so a zoomed-in page re-rasters crystal clear
+  // instead of just stretching the 100% image (which looks blurry).
+  extraScale = 1
 ): Promise<{ cssWidth: number; cssHeight: number }> {
   const page = await pdf.getPage(pageNumber);
   const baseViewport = page.getViewport({ scale: 1 });
   const scale = targetCssWidth / baseViewport.width;
   const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   const desiredPixelWidth = Math.min(
-    3600,
-    Math.max(minPixelWidth, Math.round(targetCssWidth * dpr))
+    5120,
+    Math.max(minPixelWidth, Math.round(targetCssWidth * dpr * extraScale))
   );
   const renderScale = desiredPixelWidth / baseViewport.width;
 
