@@ -186,7 +186,10 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       pdfTargetW = Math.max(100, Math.floor(pdfTargetW));
 
       // Render PDF at QHD/4K floor (>= 1600px wide, up to 3400px) so portrait PDFs
-      // and PPTX slides stay crystal clear at 100% and 250% zoom
+      // and PPTX slides stay crystal clear at 100% and 250% zoom.
+      // Mobile uses a 1000px floor: still 1:1 at the 250% max zoom on a
+      // phone-width display, but roughly half the raster cost per page,
+      // so scrolling through a deck stops hanging.
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
         renderTaskRef.current = null;
@@ -201,7 +204,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         (task) => {
           renderTaskRef.current = task;
         },
-        isMobile ? 1400 : 1800
+        isMobile ? 1000 : 1800
       );
 
       if (cancelled) return;
