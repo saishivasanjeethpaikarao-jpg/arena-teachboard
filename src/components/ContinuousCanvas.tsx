@@ -79,7 +79,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
         registerRef(pageNum, el);
       }}
       onClick={() => onSelectPage?.(pageNum)}
-      className={`group relative rounded-xl transition ${
+      className={`group relative snap-start rounded-xl transition ${
         isCurrent ? 'ring-2 ring-[#7E03FC]/50' : ''
       }`}
     >
@@ -239,7 +239,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
 
   return (
     <div
-      className="h-full w-full overflow-auto px-3 py-6 sm:px-8"
+      className="h-full w-full snap-y snap-mandatory overflow-auto px-3 py-6 sm:px-8"
       style={bgStyle}
     >
       <div

@@ -2,7 +2,6 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft,
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
@@ -738,17 +737,6 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               <Redo2 className="h-4 w-4" />
               <span className="mt-0.5 text-[10px] font-medium landscape:hidden">Redo</span>
             </button>
-
-            {mobileFullscreen && (
-              <button
-                onClick={() => setDockCollapsed(true)}
-                aria-label="Hide drawing tools"
-                className="flex h-11 min-w-[36px] flex-col items-center justify-center rounded-xl px-1 text-slate-400 active:bg-white/10 landscape:h-9"
-              >
-                <ChevronDown className="h-4 w-4" />
-                <span className="mt-0.5 text-[10px] font-medium landscape:hidden">Hide</span>
-              </button>
-            )}
           </div>
         </footer>
       )}
