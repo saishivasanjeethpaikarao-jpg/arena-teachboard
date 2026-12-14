@@ -18,6 +18,8 @@ import {
   Layers,
   Library,
   Maximize2,
+  Mic,
+  MicOff,
   Minimize2,
   Minus,
   Plus,
@@ -101,9 +103,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
   // Lesson screen recorder state
   const [recording, setRecording] = useState(false);
+  const [startingRecording, setStartingRecording] = useState(false);
+  const [micEnabled, setMicEnabled] = useState(true);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  const recordingStreamsRef = useRef<MediaStream[]>([]);
 
   // Classroom timer & inline title editing
   const [timerSeconds, setTimerSeconds] = useState(0);
@@ -429,51 +434,186 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     }
   };
 
+  const stopRecordingTracks = () => {
+    recordingStreamsRef.current.forEach((stream) =>
+      stream.getTracks().forEach((track) => track.stop())
+    );
+    recordingStreamsRef.current = [];
+  };
+
+  const toggleMic = () => {
+    const next = !micEnabled;
+    setMicEnabled(next);
+    // During a recording this mutes/unmutes the live microphone track.
+    recordingStreamsRef.current.forEach((stream) =>
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = next;
+      })
+    );
+  };
+
+  const recordingErrorMessage = (err: unknown, source: 'mic' | 'screen') => {
+    const name = err instanceof DOMException ? err.name : '';
+    if (source === 'mic') {
+      if (name === 'NotAllowedError' || name === 'SecurityError') {
+        return 'Microphone is blocked. Click the lock icon near the website address, allow Microphone, then click Record again. Also check Windows Settings > Privacy & security > Microphone is ON for this browser.';
+      }
+      if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+        return 'No microphone was found. Connect your microphone, select it in Windows sound settings, then click Record again.';
+      }
+      if (name === 'NotReadableError' || name === 'AbortError') {
+        return 'Microphone is busy or not working. Close other apps using the mic (Zoom/Meet/OBS), reconnect the mic, restart the browser, then try again.';
+      }
+      return 'Microphone could not start. Check the mic connection and Windows microphone permission, then try again. To record screen only, turn Mic Off first.';
+    }
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      return 'Screen sharing was cancelled or blocked. Click Record again and choose this Teach Board tab/window, then click Share.';
+    }
+    if (name === 'NotFoundError') {
+      return 'No screen/window was available to record. Open the lesson window and click Record again.';
+    }
+    if (name === 'NotReadableError' || name === 'AbortError') {
+      return 'Screen recording could not start. Close other screen-recording apps and try again.';
+    }
+    return 'Recording could not start. Refresh the page and click Record again.';
+  };
+
   const toggleRecording = async () => {
     if (recording && mediaRecorderRef.current) {
-      mediaRecorderRef.current.stop();
-      setRecording(false);
+      if (mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.stop();
+      }
+      return;
+    }
+    if (startingRecording) return;
+
+    if (!window.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) {
+      toast.error(
+        'Recording Not Available',
+        'Open Teach Board on its https:// website in Chrome or Edge. Recording does not work on an unsafe/http page.'
+      );
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      toast.error(
+        'Recording Not Available',
+        'This browser cannot record. Please open Teach Board in the latest Chrome or Edge.'
+      );
       return;
     }
 
+    setStartingRecording(true);
+    let micStream: MediaStream | null = null;
+    let displayStream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: 30 },
-        audio: true,
-      });
+      // 1) Microphone first, so a blocked/busy mic is reported clearly
+      //    instead of silently saving a lecture with no voice.
+      if (micEnabled) {
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+            video: false,
+          });
+        } catch (err) {
+          toast.error('Microphone Problem', recordingErrorMessage(err, 'mic'));
+          return;
+        }
+      }
+
+      // 2) Screen/tab. Display audio is intentionally off: the teacher's
+      //    microphone is the audio track saved with the lesson.
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: 30 },
+          audio: false,
+        });
+      } catch (err) {
+        toast.error('Screen Not Shared', recordingErrorMessage(err, 'screen'));
+        return;
+      }
+
+      const combinedStream = new MediaStream([
+        ...displayStream.getVideoTracks(),
+        ...(micStream ? micStream.getAudioTracks() : []),
+      ]);
+      recordingStreamsRef.current = [displayStream, ...(micStream ? [micStream] : [])];
       recordedChunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
-        ? 'video/webm;codecs=vp9'
-        : 'video/webm';
-      const recorder = new MediaRecorder(stream, { mimeType });
+
+      const mimeType = [
+        'video/webm;codecs=vp9,opus',
+        'video/webm;codecs=vp8,opus',
+        'video/webm',
+        'video/mp4',
+      ].find((type) => MediaRecorder.isTypeSupported(type));
+      const recorder = mimeType
+        ? new MediaRecorder(combinedStream, { mimeType })
+        : new MediaRecorder(combinedStream);
 
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0) recordedChunksRef.current.push(e.data);
       };
 
+      recorder.onerror = () => {
+        toast.error(
+          'Recording Stopped',
+          'Something went wrong while recording. Your partial recording will still download if available.'
+        );
+        if (recorder.state !== 'inactive') recorder.stop();
+      };
+
       recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordedChunksRef.current, { type: 'video/webm' });
+        stopRecordingTracks();
+        setRecording(false);
+        mediaRecorderRef.current = null;
+        if (recordedChunksRef.current.length === 0) {
+          toast.error('No Recording Saved', 'No video was captured. Click Record and share the Teach Board tab/window.');
+          return;
+        }
+        const type = recorder.mimeType || mimeType || 'video/webm';
+        const extension = type.includes('mp4') ? 'mp4' : 'webm';
+        const blob = new Blob(recordedChunksRef.current, { type });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
-        a.download = `lesson-${code}.webm`;
+        a.download = `lesson-${code}.${extension}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-        setRecording(false);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast.success(
+          'Recording Downloaded',
+          micEnabled
+            ? 'Play the downloaded file to check your screen and voice.'
+            : 'Screen recording downloaded (microphone was off).'
+        );
       };
 
-      stream.getVideoTracks()[0].onended = () => {
+      displayStream.getVideoTracks()[0].onended = () => {
         if (recorder.state !== 'inactive') recorder.stop();
       };
 
       mediaRecorderRef.current = recorder;
       recorder.start(1000);
       setRecording(true);
-    } catch {
-      // User cancelled screen share prompt
+      toast.success(
+        'Recording Started',
+        micEnabled ? 'Screen + microphone are recording.' : 'Screen is recording. Microphone is off.'
+      );
+    } catch (err) {
+      console.error('Recording failed:', err);
+      toast.error('Recording Failed', recordingErrorMessage(err, 'screen'));
+    } finally {
+      // If we failed before recording started, release mic/screen at once.
+      if (!mediaRecorderRef.current || mediaRecorderRef.current.state === 'inactive') {
+        micStream?.getTracks().forEach((track) => track.stop());
+        displayStream?.getTracks().forEach((track) => track.stop());
+        if (!recording) recordingStreamsRef.current = [];
+      }
+      setStartingRecording(false);
     }
   };
 
@@ -719,13 +859,27 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             </button>
 
             <button
-              onClick={toggleRecording}
+              onClick={toggleMic}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition ${
+                micEnabled
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+              }`}
+              title={micEnabled ? 'Microphone will record your voice. Click to turn mic off.' : 'Microphone is off. Click to record your voice.'}
+            >
+              {micEnabled ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+              {micEnabled ? 'Mic On' : 'Mic Off'}
+            </button>
+
+            <button
+              onClick={toggleRecording}
+              disabled={startingRecording}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${
                 recording
                   ? 'border-red-300 bg-red-600 text-white animate-pulse'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
-              title="Record lesson screen + audio"
+              title={micEnabled ? 'Record lesson screen + your voice' : 'Record lesson screen only (mic off)'}
             >
               {recording ? (
                 <>
@@ -735,7 +889,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               ) : (
                 <>
                   <Video className="h-3.5 w-3.5" />
-                  Record
+                  {startingRecording ? 'Starting...' : 'Record'}
                 </>
               )}
             </button>
