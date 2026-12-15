@@ -22,6 +22,7 @@ interface SlideCanvasProps {
   tool?: StrokeTool;
   color?: string;
   strokeSize?: number;
+  strokeOpacity?: number;
   onStrokeStart?: (stroke: Stroke) => void;
   onStrokePoints?: (strokeId: string, points: Point[]) => void;
   onStrokeEnd?: (stroke: Stroke) => void;
@@ -107,6 +108,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   tool = 'pen',
   color = '#7E03FC',
   strokeSize,
+  strokeOpacity = 1,
   onStrokeStart,
   onStrokePoints,
   onStrokeEnd,
@@ -122,6 +124,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const [eraserPoint, setEraserPoint] = useState<Point | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   const activeStrokeRef = useRef<Stroke | null>(null);
@@ -409,6 +412,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     drawCanvasRef.current.setPointerCapture(e.pointerId);
 
     const pt = getNormalizedPoint(e);
+    if (tool === 'eraser') setEraserPoint(pt);
 
     if (tool === 'laser') {
       isLaserActiveRef.current = true;
@@ -424,6 +428,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       tool: tool as 'pen' | 'highlighter' | 'eraser',
       color,
       size: defaultSize,
+      ...(tool === 'eraser' ? {} : { opacity: strokeOpacity }),
       points: [pt],
     };
 
@@ -463,10 +468,16 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       return;
     }
 
-    if (!activeStrokeRef.current) return;
+    if (!activeStrokeRef.current) {
+      if (tool === 'eraser' && interactive) {
+        setEraserPoint(getNormalizedPoint(e));
+      }
+      return;
+    }
     e.preventDefault();
 
     const pt = getNormalizedPoint(e);
+    if (tool === 'eraser') setEraserPoint(pt);
     const pts = activeStrokeRef.current.points;
     const prev = pts[pts.length - 1];
 
@@ -507,6 +518,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       return;
     }
 
+    setEraserPoint(null);
     if (!activeStrokeRef.current) return;
     e.preventDefault();
 
@@ -667,6 +679,19 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
                   : 'pointer-events-none'
             }`}
           />
+
+          {/* Eraser size ring: shows exactly what will be erased */}
+          {tool === 'eraser' && eraserPoint && stageSize.width > 0 && (
+            <div
+              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-700/70 bg-white/25"
+              style={{
+                left: `${eraserPoint.x * 100}%`,
+                top: `${eraserPoint.y * 100}%`,
+                width: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
+                height: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
+              }}
+            />
+          )}
 
           {/* Live Laser Pointer Overlay */}
           {laserPoint && (

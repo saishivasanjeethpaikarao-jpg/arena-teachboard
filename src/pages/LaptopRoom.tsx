@@ -787,6 +787,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
                 title="Jump to any slide"
+              aria-pressed={showSlidesPanel}
               >
                 <Layers className="h-3.5 w-3.5" />
                 Slides
@@ -1129,6 +1130,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                     panMode ? 'bg-[#7E03FC] text-white' : 'text-slate-600 hover:bg-slate-100'
                   }`}
                   title="Drag to move / pan canvas (synced)"
+                  aria-label="Move / pan canvas"
+                  aria-pressed={panMode}
                 >
                   <Hand className="h-3.5 w-3.5" />
                 </button>
@@ -1140,6 +1143,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   }
                   className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
                   title="Reset zoom & position"
+                  aria-label="Reset zoom and position"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
                 </button>
@@ -1149,6 +1153,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
                   <button
                     onClick={() => updateCanvasSettings({ docScale: 1 })}
+                    aria-pressed={canvasSettings.docScale >= 0.99}
                     className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
                       canvasSettings.docScale >= 0.99
                         ? 'bg-[#7E03FC] text-white'
@@ -1159,6 +1164,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   </button>
                   <button
                     onClick={() => updateCanvasSettings({ docScale: 0.85 })}
+                    aria-pressed={canvasSettings.docScale < 0.99}
                     className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
                       canvasSettings.docScale < 0.99
                         ? 'bg-[#7E03FC] text-white'
@@ -1174,6 +1180,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 <div className="flex items-center rounded-lg bg-slate-100 p-0.5 text-[11px]">
                   <button
                     onClick={() => updateCanvasSettings({ layoutMode: 'single' })}
+                    aria-pressed={layoutMode === 'single'}
                     className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
                       layoutMode === 'single'
                         ? 'bg-slate-900 text-white'
@@ -1184,6 +1191,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   </button>
                   <button
                     onClick={() => updateCanvasSettings({ layoutMode: 'continuous' })}
+                    aria-pressed={layoutMode === 'continuous'}
                     className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
                       layoutMode === 'continuous'
                         ? 'bg-slate-900 text-white'

@@ -25,6 +25,7 @@ interface LazySlideItemProps {
   tool: StrokeTool;
   color: string;
   strokeSize?: number;
+  strokeOpacity?: number;
   onSelectPage?: (page: number) => void;
   onDeletePage?: (page: number) => void;
   onStrokeStart?: (page: number, stroke: Stroke) => void;
@@ -51,6 +52,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
   tool,
   color,
   strokeSize,
+  strokeOpacity,
   onSelectPage,
   onDeletePage,
   onStrokeStart,
@@ -126,6 +128,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
             tool={tool}
             color={color}
             strokeSize={strokeSize}
+            strokeOpacity={strokeOpacity}
             onStrokeStart={(stroke) => {
               onSelectPage?.(pageNum);
               onStrokeStart?.(pageNum, stroke);
@@ -163,6 +166,7 @@ interface ContinuousCanvasProps {
   tool?: StrokeTool;
   color?: string;
   strokeSize?: number;
+  strokeOpacity?: number;
   onSelectPage?: (page: number) => void;
   onDeletePage?: (page: number) => void;
   onStrokeStart?: (page: number, stroke: Stroke) => void;
@@ -187,6 +191,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
   tool = 'pen',
   color = '#7E03FC',
   strokeSize,
+  strokeOpacity,
   onSelectPage,
   onDeletePage,
   onStrokeStart,
@@ -473,6 +478,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
               tool={tool}
               color={color}
               strokeSize={strokeSize}
+              strokeOpacity={strokeOpacity}
               onSelectPage={onSelectPage}
               onDeletePage={onDeletePage}
               onStrokeStart={onStrokeStart}

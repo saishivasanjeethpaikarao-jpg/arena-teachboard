@@ -108,12 +108,12 @@ export function drawStroke(
     ctx.fillStyle = 'rgba(0,0,0,1)';
   } else if (stroke.tool === 'highlighter') {
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 0.32;
+    ctx.globalAlpha = stroke.opacity ?? 0.32;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
   } else {
     ctx.globalCompositeOperation = 'source-over';
-    ctx.globalAlpha = 1;
+    ctx.globalAlpha = stroke.opacity ?? 1;
     ctx.strokeStyle = stroke.color;
     ctx.fillStyle = stroke.color;
   }

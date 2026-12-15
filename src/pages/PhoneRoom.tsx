@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowLeft,
+  Check,
   ChevronLeft,
   ChevronRight,
   Crosshair,
@@ -37,6 +38,14 @@ import { trackEvent } from '../lib/analytics';
 import { exportAnnotatedPdf, loadPdfDocument, type PDFDocProxy } from '../lib/pdfRenderer';
 import { useRoomSocket } from '../lib/useRoomSocket';
 import type { CanvasPattern, StrokeTool } from '../types';
+import {
+  loadToolSettings,
+  saveToolSettings,
+  sizeForTool,
+  withRecentColor,
+  SIZE_RANGES,
+  type ToolSettings,
+} from '../lib/toolSettings';
 
 interface PhoneRoomProps {
   code: string;
@@ -46,16 +55,16 @@ interface PhoneRoomProps {
 const PALETTE = [
   { name: 'Arena Purple', value: '#7E03FC' },
   { name: 'Red', value: '#EF4444' },
-  { name: 'Blue', value: '#2563EB' },
+  { name: 'Orange', value: '#F97316' },
+  { name: 'Yellow', value: '#EAB308' },
   { name: 'Green', value: '#16A34A' },
-  { name: 'Amber', value: '#F59E0B' },
+  { name: 'Teal', value: '#0D9488' },
+  { name: 'Blue', value: '#2563EB' },
+  { name: 'Navy', value: '#1E3A8A' },
+  { name: 'Pink', value: '#EC4899' },
+  { name: 'Brown', value: '#92400E' },
   { name: 'Black', value: '#111827' },
-];
-
-const THICKNESS_OPTIONS = [
-  { label: 'Fine', pen: 0.0028, highlighter: 0.018, eraser: 0.022, dot: 6 },
-  { label: 'Medium', pen: 0.0048, highlighter: 0.026, eraser: 0.032, dot: 10 },
-  { label: 'Bold', pen: 0.0085, highlighter: 0.04, eraser: 0.048, dot: 15 },
+  { name: 'White', value: '#FFFFFF' },
 ];
 
 const PATTERNS: { id: CanvasPattern; label: string }[] = [
@@ -102,9 +111,33 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   } = useRoomSocket(code, 'phone');
 
   const [pdf, setPdf] = useState<PDFDocProxy | null>(null);
-  const [tool, setTool] = useState<StrokeTool>('pen');
-  const [color, setColor] = useState<string>('#7E03FC');
-  const [thicknessIdx, setThicknessIdx] = useState<number>(1);
+  // Tool settings are remembered on this phone (colour, recent colours,
+  // pen/marker/eraser sizes, opacity) so the teacher sets them once.
+  const [toolSettings, setToolSettings] = useState<ToolSettings>(loadToolSettings);
+  const [tool, setTool] = useState<StrokeTool>(() => loadToolSettings().tool);
+  const color = toolSettings.color;
+  const updateToolSettings = (patch: Partial<ToolSettings>) =>
+    setToolSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveToolSettings(next);
+      return next;
+    });
+  const pickColor = (value: string) => {
+    setToolSettings((prev) => {
+      const next = withRecentColor(prev, value);
+      saveToolSettings(next);
+      return next;
+    });
+    if (tool === 'eraser' || tool === 'laser' || tool === 'pan') {
+      setTool('pen');
+    }
+  };
+  const selectTool = (next: StrokeTool) => {
+    setTool(next);
+    if (next === 'pen' || next === 'highlighter' || next === 'eraser') {
+      updateToolSettings({ tool: next });
+    }
+  };
   const [showColors, setShowColors] = useState(false);
   const [showSlideJump, setShowSlideJump] = useState(false);
   const [showControlsSheet, setShowControlsSheet] = useState(false);
@@ -222,13 +255,11 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   const activeLaser =
     laserPoint && laserPoint.page === currentPage ? laserPoint.point : null;
 
-  const thickness = THICKNESS_OPTIONS[thicknessIdx];
-  const currentStrokeSize =
+  const currentStrokeSize = sizeForTool(toolSettings, tool);
+  const currentOpacity =
     tool === 'highlighter'
-      ? thickness.highlighter
-      : tool === 'eraser'
-        ? thickness.eraser
-        : thickness.pen;
+      ? Math.min(toolSettings.opacity, 0.6)
+      : toolSettings.opacity;
 
   if (error) {
     return (
@@ -382,6 +413,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             tool={tool}
             color={color}
             strokeSize={currentStrokeSize}
+            strokeOpacity={currentOpacity}
             onStrokeStart={(pageNum, stroke) => {
               setShowColors(false);
               emitStrokeStart(pageNum, stroke);
@@ -408,6 +440,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             tool={tool}
             color={color}
             strokeSize={currentStrokeSize}
+            strokeOpacity={currentOpacity}
             onStrokeStart={(stroke) => {
               setShowColors(false);
               emitStrokeStart(currentPage, stroke);
@@ -502,65 +535,197 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
           )}
         </AnimatePresence>
 
-        {/* Color & Thickness Popover */}
+        {/* Colour, size & opacity popover. Stays open while adjusting so
+            the teacher can compare sizes; Done or Style closes it. */}
         <AnimatePresence>
           {showColors && (
             <motion.div
-              initial={{ opacity: 0, y: 10, scale: 0.95 }}
+              initial={{ opacity: 0, y: 10, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 10, scale: 0.95 }}
+              exit={{ opacity: 0, y: 10, scale: 0.98 }}
               transition={{ duration: 0.15 }}
-              className="absolute bottom-3 left-1/2 z-40 flex -translate-x-1/2 flex-col gap-3 rounded-2xl border border-white/15 bg-slate-900/95 px-4 py-3.5 shadow-2xl backdrop-blur-md"
+              className="absolute bottom-3 left-1/2 z-40 max-h-[calc(100%-1.5rem)] w-[min(92vw,360px)] -translate-x-1/2 overflow-y-auto rounded-2xl border border-white/15 bg-slate-900/95 px-4 py-3.5 shadow-2xl backdrop-blur-md"
+              role="dialog"
+              aria-label="Colour and size settings"
             >
-              <div className="flex items-center justify-center gap-2.5">
-                {PALETTE.map((swatch) => (
-                  <button
-                    key={swatch.value}
-                    onClick={() => {
-                      hapticTap();
-                      setColor(swatch.value);
-                      if (tool === 'eraser' || tool === 'laser' || tool === 'pan') {
-                        setTool('pen');
-                      }
-                      setShowColors(false);
-                    }}
-                    aria-label={swatch.name}
-                    className={`h-10 w-10 rounded-full border-2 transition active:scale-90 ${
-                      color === swatch.value
-                        ? 'scale-110 border-white ring-2 ring-[#7E03FC]'
-                        : 'border-white/25'
-                    }`}
-                    style={{ backgroundColor: swatch.value }}
+              <div className="mb-2.5 flex items-center justify-between">
+                <span className="text-xs font-bold tracking-wide text-slate-300">
+                  Colour
+                </span>
+                <span
+                  className="inline-flex items-center gap-1.5 rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-semibold text-white"
+                  aria-live="polite"
+                >
+                  <span
+                    className="h-3 w-3 rounded-full border border-white/50"
+                    style={{ backgroundColor: color }}
                   />
-                ))}
+                  {color}
+                </span>
               </div>
 
-              <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
-                <span className="text-[11px] font-semibold text-slate-400">Size</span>
-                <div className="flex items-center gap-2">
-                  {THICKNESS_OPTIONS.map((opt, idx) => (
+              <div className="grid grid-cols-6 gap-2">
+                {PALETTE.map((swatch) => {
+                  const selected = color === swatch.value;
+                  return (
                     <button
-                      key={opt.label}
+                      key={swatch.value}
                       onClick={() => {
                         hapticTap();
-                        setThicknessIdx(idx);
-                        setShowColors(false);
+                        pickColor(swatch.value);
                       }}
-                      className={`flex h-10 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition ${
-                        thicknessIdx === idx
-                          ? 'bg-[#7E03FC] text-white'
-                          : 'bg-white/10 text-slate-300'
+                      aria-label={swatch.name}
+                      aria-pressed={selected}
+                      title={swatch.name}
+                      className={`flex h-11 w-11 items-center justify-center justify-self-center rounded-full border-2 transition active:scale-90 ${
+                        selected
+                          ? 'border-white ring-2 ring-[#7E03FC]'
+                          : 'border-white/25'
                       }`}
+                      style={{ backgroundColor: swatch.value }}
                     >
-                      <span
-                        className="rounded-full bg-current"
-                        style={{ width: opt.dot, height: opt.dot }}
-                      />
-                      {opt.label}
+                      {selected && (
+                        <Check
+                          className={`h-4 w-4 ${
+                            swatch.value === '#FFFFFF' || swatch.value === '#EAB308'
+                              ? 'text-slate-900'
+                              : 'text-white'
+                          }`}
+                        />
+                      )}
                     </button>
-                  ))}
+                  );
+                })}
+              </div>
+
+              <div className="mt-3 flex items-center gap-2">
+                <label
+                  className="flex h-11 flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white active:bg-white/20"
+                  title="Pick any custom colour"
+                >
+                  <span
+                    className="h-5 w-5 shrink-0 rounded-full border border-white/40"
+                    style={{
+                      background:
+                        'conic-gradient(#ef4444,#f59e0b,#eab308,#22c55e,#3b82f6,#7e03fc,#ec4899,#ef4444)',
+                    }}
+                  />
+                  Custom colour
+                  <input
+                    type="color"
+                    value={color}
+                    onChange={(e) => pickColor(e.target.value)}
+                    className="sr-only"
+                    aria-label="Custom colour picker"
+                  />
+                </label>
+                {toolSettings.recentColors.length > 0 && (
+                  <div className="flex items-center gap-1.5" aria-label="Recent colours">
+                    {toolSettings.recentColors.slice(0, 4).map((recent) => (
+                      <button
+                        key={recent}
+                        onClick={() => {
+                          hapticTap();
+                          pickColor(recent);
+                        }}
+                        aria-label={`Recent colour ${recent}`}
+                        title={recent}
+                        className={`h-9 w-9 rounded-full border-2 transition active:scale-90 ${
+                          color === recent ? 'border-white' : 'border-white/25'
+                        }`}
+                        style={{ backgroundColor: recent }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 space-y-2.5 border-t border-white/10 pt-3">
+                {(
+                  [
+                    { key: 'penSize', label: 'Pen size', preview: '#FFFFFF' },
+                    { key: 'markerSize', label: 'Marker size', preview: color },
+                    { key: 'eraserSize', label: 'Eraser size', preview: '#94A3B8' },
+                  ] as const
+                ).map(({ key, label, preview }) => {
+                  const range = SIZE_RANGES[key];
+                  const value = toolSettings[key];
+                  const dot = Math.max(
+                    4,
+                    Math.min(30, Math.round(value * 700))
+                  );
+                  return (
+                    <div key={key} className="flex items-center gap-2.5">
+                      <span className="w-[74px] shrink-0 text-[11px] font-semibold text-slate-300">
+                        {label}
+                      </span>
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center">
+                        <span
+                          className="rounded-full border border-white/40"
+                          style={{
+                            width: dot,
+                            height: dot,
+                            backgroundColor: preview,
+                            opacity: key === 'markerSize' ? 0.55 : 1,
+                          }}
+                        />
+                      </span>
+                      <input
+                        type="range"
+                        min={range.min}
+                        max={range.max}
+                        step={range.step}
+                        value={value}
+                        onChange={(e) =>
+                          updateToolSettings({ [key]: Number(e.target.value) })
+                        }
+                        aria-label={label}
+                        className="h-11 min-w-0 flex-1 accent-[#7E03FC]"
+                      />
+                      <span className="w-7 shrink-0 text-right text-[11px] font-bold text-white tabular-nums">
+                        {Math.round(value * 1000)}
+                      </span>
+                    </div>
+                  );
+                })}
+
+                <div className="flex items-center gap-2.5">
+                  <span className="w-[74px] shrink-0 text-[11px] font-semibold text-slate-300">
+                    Opacity
+                  </span>
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center">
+                    <span
+                      className="h-5 w-5 rounded-full border border-white/40"
+                      style={{ backgroundColor: color, opacity: toolSettings.opacity }}
+                    />
+                  </span>
+                  <input
+                    type="range"
+                    min={0.1}
+                    max={1}
+                    step={0.05}
+                    value={toolSettings.opacity}
+                    onChange={(e) =>
+                      updateToolSettings({ opacity: Number(e.target.value) })
+                    }
+                    aria-label="Pen and marker opacity"
+                    className="h-11 min-w-0 flex-1 accent-[#7E03FC]"
+                  />
+                  <span className="w-7 shrink-0 text-right text-[11px] font-bold text-white tabular-nums">
+                    {Math.round(toolSettings.opacity * 100)}%
+                  </span>
                 </div>
               </div>
+
+              <button
+                onClick={() => {
+                  hapticTap();
+                  setShowColors(false);
+                }}
+                className="mt-3 flex h-11 w-full items-center justify-center rounded-xl bg-[#7E03FC] text-sm font-bold text-white active:bg-[#6902D4]"
+              >
+                Done
+              </button>
             </motion.div>
           )}
         </AnimatePresence>
@@ -608,10 +773,11 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                   key={item.id}
                   onClick={() => {
                     hapticTap();
-                    setTool(item.id);
+                    selectTool(item.id);
                     setShowColors(false);
                   }}
                   aria-label={item.label}
+                  title={item.label}
                   aria-pressed={active}
                   className={`flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 transition active:scale-95 ${
                     active ? `${item.activeBg} text-white shadow-lg` : 'text-slate-300'
@@ -630,7 +796,8 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                 hapticTap();
                 setShowColors((v) => !v);
               }}
-              aria-label="Color and stroke size"
+              aria-label="Colour, size and opacity"
+              title="Colour, size and opacity"
               aria-expanded={showColors}
               className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95"
             >
@@ -648,6 +815,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               }}
               disabled={pageStrokes.length === 0}
               aria-label="Undo last stroke"
+              title="Undo"
               className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
             >
               <Undo2 className="h-4 w-4" />
@@ -661,6 +829,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               }}
               disabled={redoCount === 0}
               aria-label="Redo stroke"
+              title="Redo"
               className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
             >
               <Redo2 className="h-4 w-4" />
@@ -675,6 +844,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                   setDockCollapsed(true);
                 }}
                 aria-label="Hide drawing tools"
+              title="Hide tools"
                 aria-expanded={true}
                 className="flex h-11 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl bg-white/10 px-1 text-white transition active:scale-95"
               >

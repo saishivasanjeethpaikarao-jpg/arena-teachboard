@@ -32,6 +32,7 @@ export interface Stroke {
   tool: 'pen' | 'highlighter' | 'eraser';
   color: string;
   size: number; // Normalized relative to slide width
+  opacity?: number; // 0.1..1 pen/marker; absent on older saved strokes
   points: Point[];
 }
 
