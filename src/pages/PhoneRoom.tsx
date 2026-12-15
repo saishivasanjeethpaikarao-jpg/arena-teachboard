@@ -4,10 +4,10 @@ import {
   ArrowLeft,
   ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Crosshair,
   Download,
   Eraser,
+  EyeOff,
   FilePlus2,
   FolderOpen,
   Grid,
@@ -30,6 +30,7 @@ import {
   Loader2,
 } from 'lucide-react';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
+import { DraggableShowToolsButton } from '../components/DraggableShowToolsButton';
 import { SlideCanvas } from '../components/SlideCanvas';
 import { useToast } from '../components/ToastProvider';
 import { trackEvent } from '../lib/analytics';
@@ -339,8 +340,8 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
         </header>
       )}
 
-      {/* Minimal Floating Pill in Mobile Fullscreen Mode */}
-      {mobileFullscreen && (
+      {/* Minimal Floating Pill in Mobile Fullscreen Mode (hidden with tools) */}
+      {mobileFullscreen && !dockCollapsed && (
         <div className="pointer-events-none fixed top-2.5 right-2.5 left-2.5 z-40 flex items-center justify-between">
           <div className="pointer-events-auto flex items-center gap-1 rounded-full bg-slate-900/80 px-2 py-1 text-white shadow-lg ring-1 ring-white/15 backdrop-blur-md">
             {totalPages > 0 && (
@@ -632,14 +633,13 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
 
       {/* Collapsible Floating Pen Pill when Dock is Hidden in Fullscreen */}
       {mobileFullscreen && dockCollapsed ? (
-        <button
-          onClick={() => setDockCollapsed(false)}
-          className="fixed bottom-4 left-1/2 z-40 flex h-11 -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/90 px-4 text-xs font-semibold text-white shadow-xl ring-1 ring-white/20 backdrop-blur-md"
-          aria-label="Show drawing tools"
-        >
-          <ChevronUp className="h-4 w-4 text-[#7E03FC]" />
-          Show Tools
-        </button>
+        <DraggableShowToolsButton
+          label="Show Tools"
+          onShow={() => {
+            hapticTap();
+            setDockCollapsed(false);
+          }}
+        />
       ) : (
         /* Accessible Drawing Toolbar (floating pill in Fullscreen, full dock otherwise) */
         <footer
@@ -737,6 +737,25 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               <Redo2 className="h-4 w-4" />
               <span className="mt-0.5 text-[10px] font-medium landscape:hidden">Redo</span>
             </button>
+
+            {mobileFullscreen && (
+              <button
+                onClick={() => {
+                  hapticTap();
+                  setShowColors(false);
+                  setShowSlideJump(false);
+                  setDockCollapsed(true);
+                }}
+                aria-label="Hide drawing tools"
+                aria-expanded={true}
+                className="flex h-11 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl bg-white/10 px-1 text-white transition active:scale-95 landscape:h-9"
+              >
+                <EyeOff className="h-4 w-4" />
+                <span className="mt-0.5 text-[10px] font-bold landscape:hidden">
+                  Hide
+                </span>
+              </button>
+            )}
           </div>
         </footer>
       )}

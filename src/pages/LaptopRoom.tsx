@@ -10,6 +10,7 @@ import {
   Download,
   Eraser,
   ExternalLink,
+  EyeOff,
   FilePlus2,
   FileText,
   FileUp,
@@ -40,6 +41,7 @@ import { useToast } from '../components/ToastProvider';
 import { trackEvent } from '../lib/analytics';
 import { CanvasSettingsModal } from '../components/CanvasSettingsModal';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
+import { DraggableShowToolsButton } from '../components/DraggableShowToolsButton';
 import { SlideCanvas } from '../components/SlideCanvas';
 import {
   exportAnnotatedPdf,
@@ -90,6 +92,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [exporting, setExporting] = useState(false);
   const [copied, setCopied] = useState(false);
   const [presentMode, setPresentMode] = useState(false);
+  const [presentControlsHidden, setPresentControlsHidden] = useState(false);
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [showSlidesPanel, setShowSlidesPanel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -230,6 +233,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handlePrevPage, handleNextPage, presentMode, currentPage, undoStroke, redoStroke]);
+
+  useEffect(() => {
+    if (!presentMode) setPresentControlsHidden(false);
+  }, [presentMode]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -1217,9 +1224,15 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             </div>
           )}
 
-          {/* Present Mode Floating Pill */}
-          {roomState?.hasFile && presentMode && totalPages > 0 && (
-            <div className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/80 px-3 py-1.5 text-white opacity-60 shadow-md ring-1 ring-white/15 backdrop-blur-md transition hover:opacity-100">
+          {/* Present Mode: manual Hide/Show Controls (never auto-hides) */}
+          {roomState?.hasFile && presentMode && presentControlsHidden && (
+            <DraggableShowToolsButton
+              label="Show Controls"
+              onShow={() => setPresentControlsHidden(false)}
+            />
+          )}
+          {roomState?.hasFile && presentMode && !presentControlsHidden && totalPages > 0 && (
+            <div className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/90 px-3 py-1.5 text-white shadow-md ring-1 ring-white/15 backdrop-blur-md transition">
               <button
                 onClick={handlePrevPage}
                 disabled={currentPage <= 1}
@@ -1240,6 +1253,15 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 <ChevronRight className="h-4 w-4" />
               </button>
               <div className="mx-1 h-4 w-px bg-white/20" />
+              <button
+                onClick={() => setPresentControlsHidden(true)}
+                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20"
+                aria-label="Hide present controls"
+                aria-expanded={true}
+              >
+                <EyeOff className="h-4 w-4" />
+                Hide
+              </button>
               <button
                 onClick={togglePresentMode}
                 className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white/90 hover:bg-white/10"
