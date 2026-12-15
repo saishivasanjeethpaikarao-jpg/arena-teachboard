@@ -1,8 +1,14 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Lock, Trash2 } from 'lucide-react';
 import type { PDFDocProxy } from '../lib/pdfRenderer';
 import type { CanvasSettings, Point, Stroke, StrokeTool, ViewportState } from '../types';
 import { SlideCanvas } from './SlideCanvas';
+import {
+  continuousCompensatedScroll,
+  continuousPanTranslateY,
+  wheelZoomFactor,
+  zoomAtAnchor,
+} from '../lib/viewport';
 
 interface LazySlideItemProps {
   pdf: PDFDocProxy;
@@ -24,6 +30,7 @@ interface LazySlideItemProps {
   onStrokeStart?: (page: number, stroke: Stroke) => void;
   onStrokePoints?: (page: number, strokeId: string, points: Point[]) => void;
   onStrokeEnd?: (page: number, stroke: Stroke) => void;
+  onStrokeCancel?: (strokeId: string) => void;
   onLaserMove?: (page: number, point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
@@ -49,6 +56,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
   onStrokeStart,
   onStrokePoints,
   onStrokeEnd,
+  onStrokeCancel,
   onLaserMove,
   onLaserEnd,
   onViewportChange,
@@ -126,6 +134,8 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
               onStrokePoints?.(pageNum, strokeId, pts)
             }
             onStrokeEnd={(stroke) => onStrokeEnd?.(pageNum, stroke)}
+            onStrokeCancel={onStrokeCancel}
+            disableZoomGestures
             onLaserMove={(pt) => onLaserMove?.(pageNum, pt)}
             onLaserEnd={onLaserEnd}
             onViewportChange={onViewportChange}
@@ -158,6 +168,7 @@ interface ContinuousCanvasProps {
   onStrokeStart?: (page: number, stroke: Stroke) => void;
   onStrokePoints?: (page: number, strokeId: string, points: Point[]) => void;
   onStrokeEnd?: (page: number, stroke: Stroke) => void;
+  onStrokeCancel?: (strokeId: string) => void;
   onLaserMove?: (page: number, point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
@@ -181,19 +192,193 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
   onStrokeStart,
   onStrokePoints,
   onStrokeEnd,
+  onStrokeCancel,
   onLaserMove,
   onLaserEnd,
   onViewportChange,
 }) => {
   const slideRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastScrolledPageRef = useRef<number>(currentPage);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const columnRef = useRef<HTMLDivElement>(null);
+  const prevViewportRef = useRef(viewport);
+  const anchorRef = useRef<{ x: number; y: number } | null>(null);
+  const pinchRef = useRef<{ dist: number; viewport: ViewportState } | null>(null);
+  const pendingViewportRef = useRef<ViewportState | null>(null);
+  const zoomRafRef = useRef<number | null>(null);
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
+
+  // The column is scaled from its top centre, so without compensation a
+  // zoom while scrolled deep into the deck throws the visible page up or
+  // down by zoomChange x distance-from-top. Adjust scroll in the same
+  // layout pass so the content under the anchor (pinch midpoint, cursor,
+  // or screen centre for buttons/remote) does not move on screen.
+  useLayoutEffect(() => {
+    const prev = prevViewportRef.current;
+    prevViewportRef.current = viewport;
+    if (
+      prev.zoom === viewport.zoom &&
+      prev.panX === viewport.panX &&
+      prev.panY === viewport.panY
+    ) {
+      return;
+    }
+    const scroller = scrollRef.current;
+    const column = columnRef.current;
+    if (!scroller || !column) return;
+    const columnWidth = column.offsetWidth;
+    const columnHeight = column.offsetHeight;
+    if (columnWidth === 0 || columnHeight === 0) return;
+    const scrollerRect = scroller.getBoundingClientRect();
+    const columnRect = column.getBoundingClientRect();
+    // Recover the column's untransformed layout offset from its visual rect.
+    const prevTy = continuousPanTranslateY(prev, columnHeight, totalPages);
+    const columnOffsetTop =
+      columnRect.top - scrollerRect.top + scroller.scrollTop - prevTy;
+    const columnOffsetLeft =
+      columnRect.left -
+      scrollerRect.left +
+      scroller.scrollLeft -
+      prev.panX * columnWidth +
+      ((prev.zoom - 1) * columnWidth) / 2;
+    const anchor = anchorRef.current ?? {
+      x: scroller.clientWidth / 2,
+      y: scroller.clientHeight / 2,
+    };
+    const next = continuousCompensatedScroll({
+      scrollLeft: scroller.scrollLeft,
+      scrollTop: scroller.scrollTop,
+      anchorX: anchor.x,
+      anchorY: anchor.y,
+      columnOffsetLeft,
+      columnOffsetTop,
+      columnWidth,
+      columnHeight,
+      pageCount: totalPages,
+      prev,
+      next: viewport,
+    });
+    scroller.scrollLeft = next.scrollLeft;
+    scroller.scrollTop = next.scrollTop;
+  }, [viewport, totalPages]);
+
+  const scheduleViewport = useCallback((next: ViewportState) => {
+    pendingViewportRef.current = next;
+    if (zoomRafRef.current !== null) return;
+    zoomRafRef.current = requestAnimationFrame(() => {
+      zoomRafRef.current = null;
+      const vp = pendingViewportRef.current;
+      pendingViewportRef.current = null;
+      if (vp) onViewportChangeRef.current?.(vp);
+    });
+  }, []);
+
+  const flushPendingViewport = useCallback(() => {
+    if (zoomRafRef.current !== null) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    const vp = pendingViewportRef.current;
+    pendingViewportRef.current = null;
+    if (vp) onViewportChangeRef.current?.(vp);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (zoomRafRef.current !== null) cancelAnimationFrame(zoomRafRef.current);
+    },
+    []
+  );
+
+  // Ctrl-wheel / trackpad pinch at the scroll-container level (inner
+  // SlideCanvas zoom gestures are disabled in continuous mode). Normal
+  // wheel scrolling is untouched.
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || !onViewportChangeRef.current) return;
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      anchorRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      const prev = pendingViewportRef.current ?? viewportRef.current;
+      // Pan is left unchanged here; scroll compensation anchors the zoom
+      // at the cursor. zoomAtAnchor with the current pan as anchor does
+      // exactly that.
+      scheduleViewport(
+        zoomAtAnchor(
+          prev,
+          prev.zoom * wheelZoomFactor(e.deltaY, e.deltaMode),
+          prev.panX,
+          prev.panY
+        )
+      );
+    };
+    const onTouchMoveNative = (e: TouchEvent) => {
+      if (e.touches.length === 2) e.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchmove', onTouchMoveNative, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMoveNative);
+    };
+  }, [scheduleViewport]);
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 2 || !onViewportChange) return;
+    const [a, b] = [e.touches[0], e.touches[1]];
+    pinchRef.current = {
+      dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      viewport: pendingViewportRef.current ?? viewport,
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length !== 2 || !pinchRef.current || !scrollRef.current) return;
+    const [a, b] = [e.touches[0], e.touches[1]];
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinchRef.current.dist <= 10) return;
+    const rect = scrollRef.current.getBoundingClientRect();
+    anchorRef.current = {
+      x: (a.clientX + b.clientX) / 2 - rect.left,
+      y: (a.clientY + b.clientY) / 2 - rect.top,
+    };
+    const start = pinchRef.current;
+    scheduleViewport(
+      zoomAtAnchor(
+        start.viewport,
+        start.viewport.zoom * (dist / start.dist),
+        start.viewport.panX,
+        start.viewport.panY
+      )
+    );
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length < 2 && pinchRef.current) {
+      pinchRef.current = null;
+      flushPendingViewport();
+      // Keep the anchor for the final compensation pass, then fall back
+      // to centre anchoring for button/remote zooms.
+      window.setTimeout(() => {
+        anchorRef.current = null;
+      }, 80);
+    }
+  };
 
   useEffect(() => {
     if (lastScrolledPageRef.current === currentPage) return;
     lastScrolledPageRef.current = currentPage;
     const target = slideRefs.current[currentPage];
     if (target) {
-      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      target.scrollIntoView({
+        behavior: viewportRef.current.zoom === 1 ? 'smooth' : 'auto',
+        block: 'center',
+      });
     }
   }, [currentPage]);
 
@@ -239,14 +424,28 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
 
   return (
     <div
-      className="h-full w-full snap-y snap-mandatory overflow-auto px-3 py-6 sm:px-8"
-      style={bgStyle}
+      ref={scrollRef}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      className={`h-full w-full overflow-auto px-3 py-6 sm:px-8 ${
+        viewport.zoom === 1 && viewport.panX === 0 && viewport.panY === 0
+          ? 'snap-y snap-mandatory'
+          : 'snap-none'
+      }`}
+      style={{ ...bgStyle, overflowAnchor: 'none', overscrollBehavior: 'contain' }}
     >
       <div
+        ref={columnRef}
         className="mx-auto flex w-full max-w-6xl flex-col gap-8"
         style={{
-          transform: `translate3d(${viewport.panX * 100}%, ${viewport.panY * 100}%, 0) scale(${viewport.zoom})`,
+          // Pan Y is a fraction of one slide, not of the whole column:
+          // translate % of column height used to fling the deck screens away.
+          transform: `translate3d(${viewport.panX * 100}%, ${
+            (viewport.panY * 100) / Math.max(1, totalPages)
+          }%, 0) scale(${viewport.zoom})`,
           transformOrigin: 'top center',
+          willChange: 'transform',
         }}
       >
         {Array.from({ length: totalPages }, (_, idx) => idx + 1).map((pageNum) => {
@@ -279,6 +478,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
               onStrokeStart={onStrokeStart}
               onStrokePoints={onStrokePoints}
               onStrokeEnd={onStrokeEnd}
+              onStrokeCancel={onStrokeCancel}
               onLaserMove={onLaserMove}
               onLaserEnd={onLaserEnd}
               onViewportChange={onViewportChange}

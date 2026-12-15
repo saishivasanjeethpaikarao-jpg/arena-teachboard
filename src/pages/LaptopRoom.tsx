@@ -74,6 +74,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     emitTogglePresent,
     updateCanvasSettings,
     updateViewport,
+    animateViewportTo,
+    animateZoomBy,
   } = useRoomSocket(code, 'laptop');
 
   const canvasSettings = roomState?.canvasSettings || {
@@ -1097,29 +1099,23 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
           {/* Non-overlapping Bottom Controls Bar */}
           {roomState?.hasFile && !presentMode && (
-            <div className="mt-2 flex w-full flex-wrap items-center justify-between gap-2 px-1">
-              <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/95 px-2.5 py-1.5 text-xs font-semibold text-slate-700 shadow-sm ring-1 ring-slate-200">
+            <div className="mt-2 flex h-11 w-full shrink-0 items-center justify-between gap-2 overflow-x-auto px-1">
+              <div className="flex shrink-0 items-center gap-1.5 rounded-2xl bg-white/95 px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap text-slate-700 shadow-sm ring-1 ring-slate-200">
                 <button
                   onClick={() =>
-                    updateViewport((prev) => ({
-                      ...prev,
-                      zoom: Math.max(0.5, Number((prev.zoom - 0.15).toFixed(2))),
-                    }))
+                    animateZoomBy(-0.15)
                   }
                   className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
                   title="Zoom out (synced)"
                 >
                   <Minus className="h-3.5 w-3.5" />
                 </button>
-                <span className="font-mono-code min-w-[40px] text-center">
+                <span className="font-mono-code min-w-[48px] text-center tabular-nums">
                   {Math.round(viewport.zoom * 100)}%
                 </span>
                 <button
                   onClick={() =>
-                    updateViewport((prev) => ({
-                      ...prev,
-                      zoom: Math.min(2.5, Number((prev.zoom + 0.15).toFixed(2))),
-                    }))
+                    animateZoomBy(0.15)
                   }
                   className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
                   title="Zoom in (synced)"
@@ -1137,15 +1133,16 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   <Hand className="h-3.5 w-3.5" />
                 </button>
 
-                {(viewport.zoom !== 1 || viewport.panX !== 0 || viewport.panY !== 0) && (
-                  <button
-                    onClick={() => updateViewport({ zoom: 1, panX: 0, panY: 0 })}
-                    className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100"
-                    title="Reset zoom & position"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                )}
+                <button
+                  onClick={() => animateViewportTo({ zoom: 1, panX: 0, panY: 0 })}
+                  disabled={
+                    viewport.zoom === 1 && viewport.panX === 0 && viewport.panY === 0
+                  }
+                  className="cursor-pointer rounded-lg p-1 text-slate-500 hover:bg-slate-100 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-transparent"
+                  title="Reset zoom & position"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                </button>
 
                 <div className="mx-0.5 h-4 w-px bg-slate-200" />
 
@@ -1232,22 +1229,22 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             />
           )}
           {roomState?.hasFile && presentMode && !presentControlsHidden && totalPages > 0 && (
-            <div className="fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full bg-slate-900/90 px-3 py-1.5 text-white shadow-md ring-1 ring-white/15 backdrop-blur-md transition">
+            <div className="fixed bottom-4 left-1/2 z-30 flex h-11 -translate-x-1/2 items-center gap-1 rounded-full bg-slate-900/90 px-2 text-white shadow-md ring-1 ring-white/15 backdrop-blur-md">
               <button
                 onClick={handlePrevPage}
                 disabled={currentPage <= 1}
-                className="cursor-pointer rounded-full p-1.5 transition hover:bg-white/10 disabled:opacity-30"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-30"
                 title="Previous slide (Left arrow)"
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="font-mono-code min-w-[70px] text-center text-xs font-semibold">
+              <span className="font-mono-code min-w-[64px] text-center text-xs font-semibold tabular-nums">
                 {currentPage} / {totalPages}
               </span>
               <button
                 onClick={handleNextPage}
                 disabled={currentPage >= totalPages}
-                className="cursor-pointer rounded-full p-1.5 transition hover:bg-white/10 disabled:opacity-30"
+                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-30"
                 title="Next slide (Right arrow)"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -1255,7 +1252,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               <div className="mx-1 h-4 w-px bg-white/20" />
               <button
                 onClick={() => setPresentControlsHidden(true)}
-                className="inline-flex min-h-[44px] cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 py-1 text-xs font-bold text-white hover:bg-white/20"
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-bold whitespace-nowrap text-white hover:bg-white/20"
                 aria-label="Hide present controls"
                 aria-expanded={true}
               >
@@ -1264,7 +1261,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               </button>
               <button
                 onClick={togglePresentMode}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium text-white/90 hover:bg-white/10"
+                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-medium whitespace-nowrap text-white/90 hover:bg-white/10"
                 title="Exit Present Mode (Esc)"
               >
                 <Minimize2 className="h-3.5 w-3.5" />

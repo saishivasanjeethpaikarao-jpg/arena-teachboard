@@ -47,23 +47,33 @@ export async function renderPdfPageToCanvas(
   const cssWidth = Math.round(baseViewport.width * scale);
   const cssHeight = Math.round(baseViewport.height * scale);
 
-  canvas.width = Math.round(viewport.width);
-  canvas.height = Math.round(viewport.height);
-  canvas.style.width = `${cssWidth}px`;
-  canvas.style.height = `${cssHeight}px`;
-
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return { cssWidth, cssHeight };
-
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // Render offscreen first, then swap in one synchronous step. Resizing the
+  // visible canvas before rendering used to blank the page until the new
+  // raster finished — a visible flash after every settled zoom.
+  const offscreen = document.createElement('canvas');
+  offscreen.width = Math.round(viewport.width);
+  offscreen.height = Math.round(viewport.height);
+  const offCtx = offscreen.getContext('2d');
+  if (!offCtx) return { cssWidth, cssHeight };
+  offCtx.imageSmoothingEnabled = true;
+  offCtx.imageSmoothingQuality = 'high';
   const renderTask = page.render({
-    canvasContext: ctx,
+    canvasContext: offCtx,
     viewport,
   });
   onRenderTask?.(renderTask);
   await renderTask.promise;
+
+  canvas.width = offscreen.width;
+  canvas.height = offscreen.height;
+  canvas.style.width = `${cssWidth}px`;
+  canvas.style.height = `${cssHeight}px`;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(offscreen, 0, 0);
+  }
 
   return { cssWidth, cssHeight };
 }

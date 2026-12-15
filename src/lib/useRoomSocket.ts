@@ -8,6 +8,7 @@ import type {
   Stroke,
   ViewportState,
 } from '../types';
+import { clampViewport, zoomAtAnchor } from './viewport';
 
 export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const roomCode = String(code || '').toUpperCase();
@@ -35,7 +36,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   // Socket emit throttle for viewport updates (pinch / pan / wheel): the local
   // state updates instantly so the gesture feels smooth, but the socket only
-  // carries at most one update per 100ms, with a trailing emit so the final
+  // carries at most one update per 50ms, with a trailing emit so the final
   // zoom/pan always reaches the other screen. Emitting on every touchmove
   // flooded the socket and made zooming laggy on both screens.
   const lastViewportEmitRef = useRef(0);
@@ -45,7 +46,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     (vp: ViewportState) => {
       const now = Date.now();
       const elapsed = now - lastViewportEmitRef.current;
-      if (elapsed >= 100) {
+      if (elapsed >= 50) {
         lastViewportEmitRef.current = now;
         socketRef.current?.emit('viewport-update', { code: roomCode, viewport: vp });
         return;
@@ -63,11 +64,19 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
               viewport: pending,
             });
           }
-        }, 100 - elapsed);
+        }, 50 - elapsed);
       }
     },
     [roomCode]
   );
+  const viewportAnimRef = useRef<number | null>(null);
+  const lastLocalViewportAtRef = useRef(0);
+  const cancelViewportAnim = useCallback(() => {
+    if (viewportAnimRef.current !== null) {
+      cancelAnimationFrame(viewportAnimRef.current);
+      viewportAnimRef.current = null;
+    }
+  }, []);
   const [remotePresent, setRemotePresent] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -85,7 +94,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         const data: RoomState = await res.json();
         if (!cancelled) {
           setRoomState(data);
-          if (data.viewport) setViewport(data.viewport);
+          if (data.viewport) {
+            viewportRef.current = clampViewport(data.viewport);
+            setViewport(viewportRef.current);
+          }
         }
       } catch {
         // Ignore transient offline error
@@ -126,7 +138,10 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('room-state', (state: RoomState) => {
       setRoomState(state);
-      if (state.viewport) setViewport(state.viewport);
+      if (state.viewport) {
+        viewportRef.current = clampViewport(state.viewport);
+        setViewport(viewportRef.current);
+      }
     });
 
     socket.on('file-updated', (state: RoomState) => {
@@ -206,6 +221,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
       });
     });
 
+    socket.on('stroke-cancel', ({ strokeId }: { strokeId: string }) => {
+      setRemoteActiveStrokes((prev) => {
+        if (!prev[strokeId]) return prev;
+        const next = { ...prev };
+        delete next[strokeId];
+        return next;
+      });
+    });
+
     socket.on('laser-move', ({ page, point }: { page: number; point: Point }) => {
       setLaserPoint({ page, point });
     });
@@ -222,7 +246,37 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     );
 
     socket.on('viewport-updated', ({ viewport: vp }: { viewport: ViewportState }) => {
-      setViewport(vp);
+      const target = clampViewport(vp);
+      // While this device is actively zooming/panning, its own gesture is
+      // authoritative; a remote frame landing mid-gesture would yank the
+      // page back for one frame. The other device's trailing emit after
+      // both stop still applies.
+      if (Date.now() - lastLocalViewportAtRef.current < 250) return;
+      const from = viewportRef.current;
+      const jump = Math.abs(target.zoom - from.zoom);
+      cancelViewportAnim();
+      if (jump < 0.02) {
+        viewportRef.current = target;
+        setViewport(target);
+        return;
+      }
+      // Remote zooms arrive throttled; interpolate briefly so the other
+      // screen glides instead of stepping 20 times a second.
+      const startedAt = performance.now();
+      const duration = 110;
+      const step = (now: number) => {
+        const t = Math.min(1, (now - startedAt) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        const current: ViewportState = {
+          zoom: from.zoom + (target.zoom - from.zoom) * eased,
+          panX: from.panX + (target.panX - from.panX) * eased,
+          panY: from.panY + (target.panY - from.panY) * eased,
+        };
+        viewportRef.current = current;
+        setViewport(current);
+        viewportAnimRef.current = t < 1 ? requestAnimationFrame(step) : null;
+      };
+      viewportAnimRef.current = requestAnimationFrame(step);
     });
 
     socket.on(
@@ -262,11 +316,12 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     return () => {
       cancelled = true;
+      cancelViewportAnim();
       window.clearInterval(fallbackTimer);
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [roomCode, role]);
+  }, [roomCode, role, cancelViewportAnim]);
 
   const setTotalPages = useCallback(
     (totalPages: number) => {
@@ -330,6 +385,13 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         };
       });
       socketRef.current?.emit('stroke-end', { code: roomCode, page, stroke });
+    },
+    [roomCode]
+  );
+
+  const emitStrokeCancel = useCallback(
+    (strokeId: string) => {
+      socketRef.current?.emit('stroke-cancel', { code: roomCode, strokeId });
     },
     [roomCode]
   );
@@ -407,16 +469,45 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
       const prev = viewportRef.current;
       const next =
         typeof nextOrUpdater === 'function' ? nextOrUpdater(prev) : nextOrUpdater;
-      const clamped: ViewportState = {
-        zoom: Math.max(0.5, Math.min(2.5, Number(next.zoom) || 1)),
-        panX: Math.max(-0.85, Math.min(0.85, Number(next.panX) || 0)),
-        panY: Math.max(-0.85, Math.min(0.85, Number(next.panY) || 0)),
-      };
+      const clamped = clampViewport(next);
+      cancelViewportAnim();
+      lastLocalViewportAtRef.current = Date.now();
       viewportRef.current = clamped;
       setViewport(clamped);
       emitViewportThrottled(clamped);
     },
-    [roomCode, emitViewportThrottled]
+    [emitViewportThrottled, cancelViewportAnim]
+  );
+
+  // Button zoom/reset glide over ~180ms anchored at screen centre instead
+  // of jumping 15-20% in one frame.
+  const animateViewportTo = useCallback(
+    (target: ViewportState) => {
+      cancelViewportAnim();
+      const from = viewportRef.current;
+      const startedAt = performance.now();
+      const duration = 180;
+      const step = (now: number) => {
+        const t = Math.min(1, (now - startedAt) / duration);
+        const eased = 1 - Math.pow(1 - t, 3);
+        updateViewport({
+          zoom: from.zoom + (target.zoom - from.zoom) * eased,
+          panX: from.panX + (target.panX - from.panX) * eased,
+          panY: from.panY + (target.panY - from.panY) * eased,
+        });
+        viewportAnimRef.current = t < 1 ? requestAnimationFrame(step) : null;
+      };
+      viewportAnimRef.current = requestAnimationFrame(step);
+    },
+    [cancelViewportAnim, updateViewport]
+  );
+
+  const animateZoomBy = useCallback(
+    (delta: number) => {
+      const prev = viewportRef.current;
+      animateViewportTo(zoomAtAnchor(prev, prev.zoom + delta, 0, 0));
+    },
+    [animateViewportTo]
   );
 
   return {
@@ -433,6 +524,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     emitStrokeStart,
     emitStrokePoints,
     emitStrokeEnd,
+    emitStrokeCancel,
     emitLaserMove,
     emitLaserEnd,
     undoStroke,
@@ -441,5 +533,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     emitTogglePresent,
     updateCanvasSettings,
     updateViewport,
+    animateViewportTo,
+    animateZoomBy,
   };
 }

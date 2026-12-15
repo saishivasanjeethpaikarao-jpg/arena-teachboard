@@ -931,6 +931,12 @@ io.on('connection', (socket) => {
     socket.to(room.code).emit('stroke-end', { page, stroke });
   });
 
+  socket.on('stroke-cancel', async ({ code, strokeId }) => {
+    const room = await getRoom(code);
+    if (!room || !strokeId) return;
+    socket.to(room.code).emit('stroke-cancel', { strokeId });
+  });
+
   socket.on('toggle-present', async ({ code, present }) => {
     const room = await getRoom(code);
     if (!room) return;
@@ -962,11 +968,10 @@ io.on('connection', (socket) => {
   socket.on('viewport-update', async ({ code, viewport }) => {
     const room = await getRoom(code);
     if (!room || !viewport) return;
-    room.viewport = {
-      zoom: Math.max(0.5, Math.min(2.5, Number(viewport.zoom) || 1)),
-      panX: Number(viewport.panX) || 0,
-      panY: Number(viewport.panY) || 0,
-    };
+    const zoom = Math.max(0.5, Math.min(2.5, Number(viewport.zoom) || 1));
+    const maxPan = 0.35 + 0.5 * zoom;
+    const clampPan = (v) => Math.max(-maxPan, Math.min(maxPan, Number(v) || 0));
+    room.viewport = { zoom, panX: clampPan(viewport.panX), panY: clampPan(viewport.panY) };
     socket.to(room.code).emit('viewport-updated', { viewport: room.viewport });
   });
 

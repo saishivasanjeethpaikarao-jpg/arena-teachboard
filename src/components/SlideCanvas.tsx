@@ -7,6 +7,7 @@ import {
   renderStrokesToCanvas,
 } from '../lib/pdfRenderer';
 import type { CanvasSettings, Point, Stroke, StrokeTool, ViewportState } from '../types';
+import { pinchViewport, wheelZoomFactor, zoomAtAnchor } from '../lib/viewport';
 
 interface SlideCanvasProps {
   pdf: PDFDocProxy | null;
@@ -24,6 +25,9 @@ interface SlideCanvasProps {
   onStrokeStart?: (stroke: Stroke) => void;
   onStrokePoints?: (strokeId: string, points: Point[]) => void;
   onStrokeEnd?: (stroke: Stroke) => void;
+  onStrokeCancel?: (strokeId: string) => void;
+  /** Continuous mode owns pinch/wheel at the scroll container level. */
+  disableZoomGestures?: boolean;
   onLaserMove?: (point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
@@ -106,11 +110,14 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   onStrokeStart,
   onStrokePoints,
   onStrokeEnd,
+  onStrokeCancel,
+  disableZoomGestures = false,
   onLaserMove,
   onLaserEnd,
   onViewportChange,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const bgCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
 
@@ -122,7 +129,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const panStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(
     null
   );
-  const pinchStartRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const pinchStartRef = useRef<{
+    dist: number;
+    viewport: ViewportState;
+    midX: number;
+    midY: number;
+  } | null>(null);
   const pendingPointsRef = useRef<Point[]>([]);
   const batchTimerRef = useRef<number | null>(null);
   const renderTaskRef = useRef<{ cancel: () => void } | null>(null);
@@ -133,8 +145,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const zoomSettleTimerRef = useRef<number | null>(null);
   // Coalesced pinch/wheel zoom: only the latest zoom per animation frame
   // reaches the viewport, instead of one update per touchmove.
-  const pendingZoomRef = useRef<number | null>(null);
+  const pendingViewportRef = useRef<ViewportState | null>(null);
   const zoomRafRef = useRef<number | null>(null);
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const onViewportChangeRef = useRef(onViewportChange);
+  onViewportChangeRef.current = onViewportChange;
 
   const docScale = Math.max(0.55, Math.min(1, canvasSettings.docScale ?? 0.85));
   const isFullSlide = docScale >= 0.99;
@@ -145,7 +161,12 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     const updateSize = () => {
       const rect = el.getBoundingClientRect();
-      setContainerSize({ width: rect.width, height: rect.height });
+      setContainerSize((prev) =>
+        Math.abs(prev.width - rect.width) < 0.5 &&
+        Math.abs(prev.height - rect.height) < 0.5
+          ? prev
+          : { width: rect.width, height: rect.height }
+      );
     };
 
     updateSize();
@@ -163,7 +184,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     }
     zoomSettleTimerRef.current = window.setTimeout(() => {
       zoomSettleTimerRef.current = null;
-      setSettledZoom(viewport.zoom);
+      setSettledZoom(Math.round(viewport.zoom * 4) / 4);
     }, 300);
     return () => {
       if (zoomSettleTimerRef.current !== null) {
@@ -251,12 +272,25 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       // Silently warm next page in background for instant slide flips
       prefetchPdfPage(pdf, safePage + 1);
 
-      setStageSize({ width: fitStageW, height: fitStageH });
+      setStageSize((prev) =>
+        prev.width === fitStageW && prev.height === fitStageH
+          ? prev
+          : { width: fitStageW, height: fitStageH }
+      );
 
       if (drawCanvasRef.current) {
         const dpr = Math.min((window.devicePixelRatio || 1) * 1.5, 3);
-        drawCanvasRef.current.width = Math.round(fitStageW * dpr);
-        drawCanvasRef.current.height = Math.round(fitStageH * dpr);
+        const targetW = Math.round(fitStageW * dpr);
+        const targetH = Math.round(fitStageH * dpr);
+        // Resizing a canvas clears it; only do it when the size truly
+        // changed so settled-zoom re-rasters don't blank the strokes.
+        if (
+          drawCanvasRef.current.width !== targetW ||
+          drawCanvasRef.current.height !== targetH
+        ) {
+          drawCanvasRef.current.width = targetW;
+          drawCanvasRef.current.height = targetH;
+        }
         drawCanvasRef.current.style.width = `${fitStageW}px`;
         drawCanvasRef.current.style.height = `${fitStageH}px`;
       }
@@ -301,8 +335,62 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     }
   }, [onStrokePoints]);
 
+  // Coalesce rapid viewport changes to one update per animation frame.
+  // A pinch fires a touchmove on nearly every frame; only the latest
+  // viewport per frame reaches state + socket, so the gesture stays smooth.
+  const scheduleViewport = useCallback((next: ViewportState) => {
+    pendingViewportRef.current = next;
+    if (zoomRafRef.current !== null) return;
+    zoomRafRef.current = requestAnimationFrame(() => {
+      zoomRafRef.current = null;
+      const vp = pendingViewportRef.current;
+      pendingViewportRef.current = null;
+      if (vp) onViewportChangeRef.current?.(vp);
+    });
+  }, []);
+
+  // Apply any viewport still waiting for its frame (e.g. when a pinch ends).
+  const flushPendingViewport = useCallback(() => {
+    if (zoomRafRef.current !== null) {
+      cancelAnimationFrame(zoomRafRef.current);
+      zoomRafRef.current = null;
+    }
+    const vp = pendingViewportRef.current;
+    pendingViewportRef.current = null;
+    if (vp) onViewportChangeRef.current?.(vp);
+  }, []);
+
+  const cancelActiveStroke = useCallback(() => {
+    if (batchTimerRef.current !== null) {
+      window.clearTimeout(batchTimerRef.current);
+      batchTimerRef.current = null;
+    }
+    pendingPointsRef.current = [];
+    if (activeStrokeRef.current) {
+      const cancelledId = activeStrokeRef.current.id;
+      activeStrokeRef.current = null;
+      onStrokeCancel?.(cancelledId);
+      if (drawCanvasRef.current) {
+        renderStrokesToCanvas(drawCanvasRef.current, strokes, remoteActiveStrokes);
+      }
+    }
+    if (isLaserActiveRef.current) {
+      isLaserActiveRef.current = false;
+      onLaserEnd?.();
+    }
+  }, [onStrokeCancel, onLaserEnd, strokes, remoteActiveStrokes]);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawCanvasRef.current) return;
+
+    // A second finger means pinch-zoom, not drawing: cancel whatever the
+    // first finger started so zooming never leaves a stray stroke behind.
+    if (e.pointerType === 'touch' && !e.isPrimary) {
+      panStartRef.current = null;
+      cancelActiveStroke();
+      return;
+    }
+    if (pinchStartRef.current) return;
 
     if ((tool === 'pan' && interactive) || (!interactive && allowPanOnDrag)) {
       e.preventDefault();
@@ -359,7 +447,11 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       const dy = (e.clientY - panStartRef.current.y) / h;
       const nextPanX = panStartRef.current.panX + dx;
       const nextPanY = panStartRef.current.panY + dy;
-      onViewportChange((prev) => ({ ...prev, panX: nextPanX, panY: nextPanY }));
+      scheduleViewport({
+        zoom: (pendingViewportRef.current ?? viewport).zoom,
+        panX: nextPanX,
+        panY: nextPanY,
+      });
       return;
     }
 
@@ -403,6 +495,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     if (panStartRef.current) {
       panStartRef.current = null;
+      flushPendingViewport();
       return;
     }
 
@@ -423,75 +516,95 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     onStrokeEnd?.(completed);
   };
 
-  // Coalesce rapid zoom changes to one viewport update per animation frame.
-  // A pinch fires a touchmove on nearly every frame, and each one used to
-  // trigger a state update + socket emit — that flood is what made zooming
-  // jittery and laggy. Now only the latest zoom per frame goes through.
-  const scheduleZoom = useCallback(
-    (nextZoom: number) => {
-      pendingZoomRef.current = Math.max(
-        0.5,
-        Math.min(2.5, Number(nextZoom.toFixed(2)))
-      );
-      if (zoomRafRef.current !== null) return;
-      zoomRafRef.current = requestAnimationFrame(() => {
-        zoomRafRef.current = null;
-        const z = pendingZoomRef.current;
-        pendingZoomRef.current = null;
-        if (z !== null && onViewportChange) {
-          onViewportChange((prev) => ({ ...prev, zoom: z }));
-        }
-      });
+  // Anchor offset of a client point from the stage centre, in stage-size
+  // fractions. The stage rect already includes pan+zoom, so recover the
+  // untransformed centre before measuring.
+  const anchorOffset = useCallback(
+    (clientX: number, clientY: number) => {
+      const stage = stageRef.current;
+      const vp = pendingViewportRef.current ?? viewportRef.current;
+      if (!stage || stageSize.width === 0 || stageSize.height === 0) {
+        return { x: 0, y: 0 };
+      }
+      const rect = stage.getBoundingClientRect();
+      const centreX = rect.left + rect.width / 2 - vp.panX * stageSize.width;
+      const centreY = rect.top + rect.height / 2 - vp.panY * stageSize.height;
+      return {
+        x: (clientX - centreX) / stageSize.width,
+        y: (clientY - centreY) / stageSize.height,
+      };
     },
-    [onViewportChange]
+    [stageSize]
   );
 
-  // Apply any zoom still waiting for its frame (e.g. when the pinch ends).
-  const flushPendingZoom = useCallback(() => {
-    if (zoomRafRef.current !== null) {
-      cancelAnimationFrame(zoomRafRef.current);
-      zoomRafRef.current = null;
-    }
-    const z = pendingZoomRef.current;
-    pendingZoomRef.current = null;
-    if (z !== null && onViewportChange) {
-      onViewportChange((prev) => ({ ...prev, zoom: z }));
-    }
-  }, [onViewportChange]);
-
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!onViewportChange || !e.ctrlKey) return;
-    e.preventDefault();
-    const delta = e.deltaY < 0 ? 0.1 : -0.1;
-    const base = pendingZoomRef.current ?? viewport.zoom;
-    scheduleZoom(base + delta);
-  };
+  // Ctrl-wheel / trackpad pinch, anchored at the cursor. A native
+  // non-passive listener is required: React wheel handlers cannot reliably
+  // preventDefault the browser's own page zoom.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || disableZoomGestures) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || !onViewportChangeRef.current) return;
+      e.preventDefault();
+      const prev = pendingViewportRef.current ?? viewportRef.current;
+      const anchor = anchorOffset(e.clientX, e.clientY);
+      scheduleViewport(
+        zoomAtAnchor(
+          prev,
+          prev.zoom * wheelZoomFactor(e.deltaY, e.deltaMode),
+          anchor.x,
+          anchor.y
+        )
+      );
+    };
+    const onTouchMoveNative = (e: TouchEvent) => {
+      if (e.touches.length === 2) e.preventDefault();
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    el.addEventListener('touchmove', onTouchMoveNative, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      el.removeEventListener('touchmove', onTouchMoveNative);
+    };
+  }, [disableZoomGestures, anchorOffset, scheduleViewport]);
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2 && onViewportChange) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartRef.current = { dist: Math.hypot(dx, dy), zoom: viewport.zoom };
-    }
+    if (disableZoomGestures || e.touches.length !== 2 || !onViewportChange) return;
+    const [a, b] = [e.touches[0], e.touches[1]];
+    const mid = anchorOffset((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    pinchStartRef.current = {
+      dist: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+      viewport: pendingViewportRef.current ?? viewport,
+      midX: mid.x,
+      midY: mid.y,
+    };
   };
 
   const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2 && pinchStartRef.current && onViewportChange) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (pinchStartRef.current.dist > 10) {
-        const ratio = dist / pinchStartRef.current.dist;
-        scheduleZoom(pinchStartRef.current.zoom * ratio);
-      }
-    }
+    if (disableZoomGestures || e.touches.length !== 2 || !pinchStartRef.current) return;
+    const [a, b] = [e.touches[0], e.touches[1]];
+    const dist = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    if (pinchStartRef.current.dist <= 10) return;
+    const mid = anchorOffset((a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2);
+    const start = pinchStartRef.current;
+    scheduleViewport(
+      pinchViewport(
+        start.viewport,
+        start.midX,
+        start.midY,
+        mid.x,
+        mid.y,
+        dist / start.dist
+      )
+    );
   };
 
   const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
-    if (e.touches.length < 2) {
+    if (e.touches.length < 2 && pinchStartRef.current) {
       pinchStartRef.current = null;
-      // Apply the final pinch zoom straight away so the last frame is not lost.
-      flushPendingZoom();
+      // Apply the final pinch viewport straight away so the last frame of
+      // the gesture is not lost.
+      flushPendingViewport();
     }
   };
 
@@ -500,20 +613,22 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   return (
     <div
       ref={containerRef}
-      onWheel={handleWheel}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       className="relative flex h-full w-full items-center justify-center overflow-hidden"
+      style={disableZoomGestures ? undefined : { touchAction: 'none' }}
     >
       {pdf ? (
         <div
+          ref={stageRef}
           className="relative flex items-center justify-center overflow-hidden rounded-xl shadow-xl ring-1 ring-slate-900/10"
           style={{
             width: stageSize.width || 'auto',
             height: stageSize.height || 'auto',
             transform: `translate3d(${viewport.panX * 100}%, ${viewport.panY * 100}%, 0) scale(${viewport.zoom})`,
             transformOrigin: 'center center',
+            willChange: 'transform',
             ...patternStyle,
           }}
         >
