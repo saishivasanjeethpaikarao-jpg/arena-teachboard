@@ -536,6 +536,11 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         return;
       }
 
+      micStream?.getAudioTracks().forEach((track) => { track.enabled = true; });
+      if (micEnabled && (!micStream || micStream.getAudioTracks().length === 0)) {
+        toast.error('Microphone Problem', 'No microphone track was received. Check Windows microphone permission and try again.');
+        return;
+      }
       const combinedStream = new MediaStream([
         ...displayStream.getVideoTracks(),
         ...(micStream ? micStream.getAudioTracks() : []),
@@ -543,11 +548,14 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       recordingStreamsRef.current = [displayStream, ...(micStream ? [micStream] : [])];
       recordedChunksRef.current = [];
 
+      // MP4 first: Windows' default player often plays WebM video but
+      // silently drops its Opus voice track, so teachers hear no voice.
       const mimeType = [
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
         'video/webm;codecs=vp9,opus',
         'video/webm;codecs=vp8,opus',
         'video/webm',
-        'video/mp4',
       ].find((type) => MediaRecorder.isTypeSupported(type));
       const recorder = mimeType
         ? new MediaRecorder(combinedStream, { mimeType })
