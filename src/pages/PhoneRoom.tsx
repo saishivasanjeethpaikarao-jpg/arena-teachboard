@@ -133,7 +133,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
       return next;
     });
     if (tool === 'eraser' || tool === 'laser' || tool === 'pan') {
-      setTool('pen');
+      selectTool('pen');
     }
   };
   const selectTool = (next: StrokeTool) => {

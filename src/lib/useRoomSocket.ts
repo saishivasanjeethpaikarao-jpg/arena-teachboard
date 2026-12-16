@@ -88,6 +88,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   useEffect(() => {
     let cancelled = false;
 
+    let socketStateSeen = false;
     const hydrateViaHttp = async () => {
       try {
         const res = await fetch(`/api/rooms/${roomCode}`);
@@ -98,7 +99,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
           return;
         }
         const data: RoomState = await res.json();
-        if (!cancelled) {
+        if (!cancelled && !socketStateSeen) {
           setRoomState(data);
           if (data.viewport) {
             viewportRef.current = clampViewport(data.viewport);
@@ -143,8 +144,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     });
 
     socket.on('room-state', (state: RoomState) => {
+      socketStateSeen = true;
       setRoomState(state);
-      if (state.viewport) {
+      if (state.recordingState) setRecordingState(state.recordingState);
+      if (typeof state.present === 'boolean') setRemotePresent(state.present);
+      if (state.viewport && Date.now() - lastLocalViewportAtRef.current >= 250) {
         viewportRef.current = clampViewport(state.viewport);
         setViewport(viewportRef.current);
       }
@@ -333,6 +337,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     return () => {
       cancelled = true;
       cancelViewportAnim();
+      if (viewportEmitTimerRef.current !== null) {
+        window.clearTimeout(viewportEmitTimerRef.current);
+        viewportEmitTimerRef.current = null;
+      }
+      pendingViewportRef.current = null;
       window.clearInterval(fallbackTimer);
       socket.disconnect();
       socketRef.current = null;
@@ -460,7 +469,8 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   }, [roomCode]);
 
   const emitRecordingCommand = useCallback((action: 'pause' | 'resume') => {
-    socketRef.current?.emit('recording-command', { code: roomCode, action, id: Date.now() });
+    if (!socketRef.current?.connected) return;
+    socketRef.current.emit('recording-command', { code: roomCode, action, id: Date.now() });
   }, [roomCode]);
 
   const updateCanvasSettings = useCallback(

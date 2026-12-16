@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
@@ -70,14 +70,14 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     resolver(result);
   };
 
-  const value: ToastContextValue = {
+  const value = useMemo<ToastContextValue>(() => ({
     toast: {
       success: (title, description) => pushToast('success', title, description),
       error: (title, description) => pushToast('error', title, description),
       info: (title, description) => pushToast('info', title, description),
     },
     confirm,
-  };
+  }), [pushToast, confirm]);
 
   return (
     <ToastContext.Provider value={value}>

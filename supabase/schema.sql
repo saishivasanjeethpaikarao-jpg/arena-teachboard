@@ -46,3 +46,9 @@ create index if not exists idx_tb_library_owner_created
 insert into storage.buckets (id, name, public)
 values ('teachboard-files', 'teachboard-files', false)
 on conflict (id) do nothing;
+
+-- Server uses service-role key (bypasses RLS). Anon/authenticated get nothing.
+alter table public.tb_users enable row level security;
+alter table public.tb_rooms enable row level security;
+alter table public.tb_library_items enable row level security;
+revoke all on public.tb_users, public.tb_rooms, public.tb_library_items from anon, authenticated;

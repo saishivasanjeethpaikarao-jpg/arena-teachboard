@@ -38,14 +38,14 @@ const io = new Server(server, {
     origin: '*',
     methods: ['GET', 'POST'],
   },
-  maxHttpBufferSize: 10e6,
+  maxHttpBufferSize: 1e6,
   pingTimeout: 25000,
   pingInterval: 15000,
 });
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50 MB max
+  limits: { fileSize: 50 * 1024 * 1024, files: 1, fields: 0, fieldSize: 1024 },
 });
 
 const PORT = process.env.PORT || 3000;
@@ -228,7 +228,7 @@ setInterval(() => {
 async function generateRoomCode() {
   let code = '';
   for (let i = 0; i < 6; i++) {
-    code += CODE_CHARS[Math.floor(Math.random() * CODE_CHARS.length)];
+    code += CODE_CHARS[crypto.randomInt(CODE_CHARS.length)];
   }
   return (await getRoom(code)) ? generateRoomCode() : code;
 }
@@ -256,6 +256,10 @@ function getPresence(room) {
   return { laptops, phones };
 }
 
+function requireUser(req, res, next) {
+  if (!req.user) return res.status(401).json({ error: 'Sign in required' });
+  return next();
+}
 function serializeRoom(room) {
   return {
     code: room.code,
@@ -273,6 +277,8 @@ function serializeRoom(room) {
     canvasSettings: room.canvasSettings,
     viewport: room.viewport || { zoom: 1, panX: 0, panY: 0 },
     presence: getPresence(room),
+    present: Boolean(room.present),
+    recordingState: room.recordingState || { status: 'idle', seconds: 0 },
     updatedAt: room.updatedAt,
   };
 }
@@ -303,7 +309,7 @@ const analyticsCounters = {
 app.post('/api/analytics/event', (req, res) => {
   const event = String(req.body?.event || '');
   const reqPath = String(req.body?.path || '/').slice(0, 64);
-  if (Object.prototype.hasOwnProperty.call(analyticsCounters, event)) {
+  if (['page_view','room_created','file_uploaded','pdf_exported','phone_joined'].includes(event)) {
     analyticsCounters[event] += 1;
   }
   if (event === 'page_view') {
@@ -329,7 +335,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.9.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.10.0', activeRooms: rooms.size });
 });
 
 // Network info for local Wi-Fi QR codes
@@ -378,7 +384,7 @@ app.get('/api/library', asyncHandler(async (req, res) => {
   res.json({ items, totalBytes, quotaBytes: LIBRARY_QUOTA_BYTES });
 }));
 
-app.post('/api/library/upload', upload.single('file'), asyncHandler(async (req, res) => {
+app.post('/api/library/upload', requireUser, upload.single('file'), asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in to upload files to your Library.' });
   }
@@ -417,6 +423,7 @@ app.post('/api/library/upload', upload.single('file'), asyncHandler(async (req, 
     }
     const parsed = await PDFDocument.load(pdfBuffer);
     totalPages = parsed.getPageCount();
+    if (totalPages < 1 || totalPages > 500) throw new Error('PDF must have 1-500 pages');
   } catch (err) {
     return res.status(400).json({
       error: `Could not process this file (${err.message || 'invalid file'}).`,
@@ -538,6 +545,9 @@ app.post('/api/rooms/:code/use-library/:id', asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
   }
+  if (room.ownerId && room.ownerId !== req.user.id) {
+    return res.status(403).json({ error: 'Only the room owner can do this.' });
+  }
   const libItem = await getLibraryItemById(req.params.id);
   if (!libItem || libItem.owner_id !== req.user.id || !libItem.file_blob) {
     return res.status(404).json({ error: 'Library file not found' });
@@ -553,6 +563,7 @@ app.post('/api/rooms/:code/use-library/:id', asyncHandler(async (req, res) => {
   room.currentPage = 1;
   room.totalPages = libItem.total_pages || 1;
   room.strokesByPage = {};
+  room.redoByPage = {};
 
   await saveRoomFile(room);
   enforceMemoryBudget();
@@ -612,13 +623,16 @@ app.delete('/api/rooms/:code', asyncHandler(async (req, res) => {
 }));
 
 // Upload a PDF or PPTX file to a room (requires signed-in teacher)
-app.post('/api/rooms/:code/upload', upload.single('file'), asyncHandler(async (req, res) => {
+app.post('/api/rooms/:code/upload', requireUser, upload.single('file'), asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in with Google to upload files.' });
   }
   const room = await getRoom(req.params.code);
   if (!room) {
     return res.status(404).json({ error: 'Room not found' });
+  }
+  if (room.ownerId && room.ownerId !== req.user.id) {
+    return res.status(403).json({ error: 'Only the room owner can do this.' });
   }
   if (!req.file) {
     return res.status(400).json({ error: 'No file uploaded' });
@@ -662,6 +676,7 @@ app.post('/api/rooms/:code/upload', upload.single('file'), asyncHandler(async (r
     try {
       const parsed = await PDFDocument.load(pdfBuffer);
       totalPages = parsed.getPageCount();
+      if (totalPages < 1 || totalPages > 500) return res.status(400).json({ error: 'PDF must have 1-500 pages.' });
     } catch {
       return res.status(400).json({ error: 'Invalid or corrupted PDF file.' });
     }
@@ -679,6 +694,7 @@ app.post('/api/rooms/:code/upload', upload.single('file'), asyncHandler(async (r
   room.currentPage = 1;
   room.totalPages = totalPages;
   room.strokesByPage = {};
+  room.redoByPage = {};
 
   await saveRoomFile(room);
   enforceMemoryBudget();
@@ -719,6 +735,12 @@ app.post('/api/rooms/:code/blank-page', asyncHandler(async (req, res) => {
 
   try {
     const existingBuf = await ensureRoomFileBuffer(room);
+    if (room.hasFile && !existingBuf) {
+      return res.status(503).json({ error: 'Deck temporarily unavailable, please retry.' });
+    }
+    if ((room.totalPages || 0) >= 500) {
+      return res.status(400).json({ error: 'Slide limit reached (500).' });
+    }
     const pdfDoc = existingBuf
       ? await PDFDocument.load(existingBuf)
       : await PDFDocument.create();
@@ -760,6 +782,9 @@ app.delete('/api/rooms/:code/pages/:pageNumber', asyncHandler(async (req, res) =
     return res.status(401).json({ error: 'Sign in with Google to delete slides.' });
   }
   const room = await getRoom(req.params.code);
+  if (room?.ownerId && room.ownerId !== req.user.id) {
+    return res.status(403).json({ error: 'Only the room owner can do this.' });
+  }
   const existingBuf = await ensureRoomFileBuffer(room);
   if (!room || !existingBuf) {
     return res.status(404).json({ error: 'Room or file not found' });
@@ -785,6 +810,7 @@ app.delete('/api/rooms/:code/pages/:pageNumber', asyncHandler(async (req, res) =
       room.totalPages = 0;
       room.currentPage = 1;
       room.strokesByPage = {};
+      room.redoByPage = {};
     } else {
       pdfDoc.removePage(targetPage - 1);
       const outBytes = await pdfDoc.save();
@@ -804,6 +830,13 @@ app.delete('/api/rooms/:code/pages/:pageNumber', asyncHandler(async (req, res) =
         }
       }
       room.strokesByPage = nextStrokes;
+      const nextRedo = {};
+      for (const [key, list] of Object.entries(room.redoByPage || {})) {
+        const num = Number(key);
+        if (num < targetPage) nextRedo[String(num)] = list;
+        else if (num > targetPage) nextRedo[String(num - 1)] = list;
+      }
+      room.redoByPage = nextRedo;
     }
 
     await saveRoomFile(room);
@@ -842,7 +875,7 @@ app.get('/api/rooms/:code/file', asyncHandler(async (req, res) => {
   res.setHeader('Accept-Ranges', 'bytes');
   res.setHeader(
     'Cache-Control',
-    req.query.v ? 'public, max-age=31536000, immutable' : 'private, max-age=3600'
+    'private, max-age=3600'
   );
 
   const range = req.headers.range;
@@ -865,36 +898,76 @@ app.get('/api/rooms/:code/file', asyncHandler(async (req, res) => {
 }));
 
 // Socket.IO real-time sync
+function validPage(room, page) {
+  const n = Number(page);
+  if (!Number.isInteger(n) || n < 1 || n > Math.max(1, room.totalPages || 1)) return null;
+  return n;
+}
+function validStroke(stroke) {
+  if (!stroke || typeof stroke !== 'object') return null;
+  const id = String(stroke.id || '').slice(0, 64);
+  if (!id || !['pen','highlighter','eraser'].includes(stroke.tool)) return null;
+  if (!Array.isArray(stroke.points) || stroke.points.length === 0 || stroke.points.length > 5000) return null;
+  const points = [];
+  for (const pt of stroke.points) {
+    const x = Number(pt?.x); const y = Number(pt?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < -0.5 || x > 1.5 || y < -0.5 || y > 1.5) return null;
+    points.push({ x, y });
+  }
+  return {
+    id,
+    tool: stroke.tool,
+    color: /^#[0-9a-fA-F]{3,8}$/.test(String(stroke.color || '')) ? stroke.color : '#111111',
+    size: Math.max(0.0005, Math.min(0.2, Number(stroke.size) || 0.004)),
+    ...(stroke.opacity !== undefined ? { opacity: Math.max(0.05, Math.min(1, Number(stroke.opacity) || 1)) } : {}),
+    points,
+  };
+}
 io.on('connection', (socket) => {
   let joinedCode = null;
+  const joinedRoom = async (code) => {
+    if (!joinedCode || String(code || '').toUpperCase() !== joinedCode) return null;
+    return getRoom(joinedCode);
+  };
 
-  socket.on('join-room', async ({ code, role }) => {
+  socket.on('join-room', async (payload) => {
+    try {
+    const { code, role } = payload || {};
     const room = await getRoom(code);
     if (!room) {
       socket.emit('room-error', { message: 'Room not found. Check the room code and try again.' });
       return;
     }
-
+    if (joinedCode && joinedCode !== room.code && rooms.has(joinedCode)) {
+      const prev = rooms.get(joinedCode);
+      prev.clients.delete(socket.id);
+      socket.leave(joinedCode);
+      io.to(joinedCode).emit('presence-update', getPresence(prev));
+    }
     joinedCode = room.code;
+    socket.data.role = role === 'phone' ? 'phone' : 'laptop';
     socket.join(room.code);
-    room.clients.set(socket.id, role === 'phone' ? 'phone' : 'laptop');
-
+    room.clients.set(socket.id, socket.data.role);
     socket.emit('room-state', serializeRoom(room));
+    if (room.recordingState) socket.emit('recording-state', { state: room.recordingState });
+    if (room.present) socket.emit('present-toggled', { present: true });
     io.to(room.code).emit('presence-update', getPresence(room));
+    } catch (err) { console.error('join-room error', err); }
   });
 
   socket.on('set-total-pages', async ({ code, totalPages }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room) return;
-    if (typeof totalPages === 'number' && totalPages > 0 && room.totalPages !== totalPages) {
+    if (typeof totalPages === 'number' && totalPages > 0 && totalPages <= 500 && room.totalPages !== totalPages) {
       room.totalPages = totalPages;
       scheduleRoomSave(room);
       io.to(room.code).emit('pages-updated', { totalPages });
     }
   });
 
-  socket.on('change-page', async ({ code, page }) => {
-    const room = await getRoom(code);
+  socket.on('change-page', async ({ code, page: rawPage }) => {
+    let page = rawPage;
+    const room = await joinedRoom(code);
     if (!room) return;
     const nextPage = Math.max(1, Number(page) || 1);
     room.currentPage = room.totalPages > 0 ? Math.min(nextPage, room.totalPages) : nextPage;
@@ -902,26 +975,36 @@ io.on('connection', (socket) => {
     io.to(room.code).emit('page-changed', { page: room.currentPage });
   });
 
-  socket.on('stroke-start', async ({ code, page, stroke }) => {
-    const room = await getRoom(code);
-    if (!room) return;
-    socket.to(room.code).emit('stroke-start', { page, stroke });
+  socket.on('stroke-start', async (payload) => {
+    let { code, page } = payload || {};
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    const stroke = validStroke(payload?.stroke);
+    if (!room || !p || !stroke) return;
+    socket.to(room.code).emit('stroke-start', { page: p, stroke });
   });
 
-  socket.on('stroke-points', async ({ code, page, strokeId, points }) => {
-    const room = await getRoom(code);
-    if (!room) return;
-    socket.to(room.code).emit('stroke-points', { page, strokeId, points });
+  socket.on('stroke-points', async (payload) => {
+    const { code, page, strokeId, points } = payload || {};
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    if (!room || !p || !strokeId || !Array.isArray(points) || points.length > 500) return;
+    const clean = points.filter((pt) => Number.isFinite(Number(pt?.x)) && Number.isFinite(Number(pt?.y))).map((pt) => ({ x: Number(pt.x), y: Number(pt.y) }));
+    socket.to(room.code).emit('stroke-points', { page: p, strokeId: String(strokeId).slice(0,64), points: clean });
   });
 
-  socket.on('stroke-end', async ({ code, page, stroke }) => {
-    const room = await getRoom(code);
-    if (!room) return;
+  socket.on('stroke-end', async (payload) => {
+    let { code, page } = payload || {};
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    const stroke = validStroke(payload?.stroke);
+    if (!room || !p || !stroke) return;
+    page = p;
     const pageKey = String(page);
     if (!room.strokesByPage[pageKey]) {
       room.strokesByPage[pageKey] = [];
     }
-    if (!room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
+    if (room.strokesByPage[pageKey].length < 5000 && !room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
       room.strokesByPage[pageKey].push(stroke);
       if (room.redoByPage && room.redoByPage[pageKey]) {
         room.redoByPage[pageKey] = [];
@@ -932,47 +1015,53 @@ io.on('connection', (socket) => {
   });
 
   socket.on('stroke-cancel', async ({ code, strokeId }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room || !strokeId) return;
     socket.to(room.code).emit('stroke-cancel', { strokeId });
   });
 
   socket.on('toggle-present', async ({ code, present }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room) return;
-    io.to(room.code).emit('present-toggled', { present: Boolean(present) });
+    room.present = Boolean(present);
+    io.to(room.code).emit('present-toggled', { present: room.present });
   });
 
   socket.on('recording-state', async ({ code, state }) => {
-    const room = await getRoom(code);
-    if (!room || !state || !['idle', 'recording', 'paused'].includes(state.status)) return;
-    socket.to(room.code).emit('recording-state', {
-      state: { status: state.status, seconds: Math.max(0, Number(state.seconds) || 0) },
-    });
+    const room = await joinedRoom(code);
+    if (!room || socket.data.role !== 'laptop' || !state || !['idle', 'recording', 'paused'].includes(state.status)) return;
+    room.recordingState = { status: state.status, seconds: Math.max(0, Math.floor(Number(state.seconds) || 0)) };
+    socket.to(room.code).emit('recording-state', { state: room.recordingState });
   });
 
   socket.on('recording-command', async ({ code, action, id }) => {
-    const room = await getRoom(code);
-    if (!room || !['pause', 'resume'].includes(action)) return;
+    const room = await joinedRoom(code);
+    if (!room || socket.data.role !== 'phone' || !['pause', 'resume'].includes(action)) return;
     socket.to(room.code).emit('recording-command', { action, id: Number(id) || Date.now() });
   });
 
   socket.on('laser-move', async ({ code, page, point }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room) return;
     socket.to(room.code).emit('laser-move', { page, point });
   });
 
   socket.on('laser-end', async ({ code }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room) return;
     socket.to(room.code).emit('laser-end');
   });
 
   socket.on('update-canvas-settings', async ({ code, canvasSettings }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room || !canvasSettings) return;
-    room.canvasSettings = { ...room.canvasSettings, ...canvasSettings };
+    const clean = {};
+    if (['plain','grid','dots','ruled','graph','blackboard'].includes(canvasSettings.pattern)) clean.pattern = canvasSettings.pattern;
+    if (Number.isFinite(Number(canvasSettings.spacing))) clean.spacing = Math.max(8, Math.min(128, Number(canvasSettings.spacing)));
+    if (typeof canvasSettings.boardColor === 'string' && canvasSettings.boardColor.length <= 32) clean.boardColor = canvasSettings.boardColor;
+    if (Number.isFinite(Number(canvasSettings.docScale))) clean.docScale = Math.max(0.5, Math.min(1, Number(canvasSettings.docScale)));
+    if (['single','continuous'].includes(canvasSettings.layoutMode)) clean.layoutMode = canvasSettings.layoutMode;
+    room.canvasSettings = { ...room.canvasSettings, ...clean };
     scheduleRoomSave(room);
     io.to(room.code).emit('canvas-settings-updated', {
       canvasSettings: room.canvasSettings,
@@ -980,7 +1069,7 @@ io.on('connection', (socket) => {
   });
 
   socket.on('viewport-update', async ({ code, viewport }) => {
-    const room = await getRoom(code);
+    const room = await joinedRoom(code);
     if (!room || !viewport) return;
     const zoom = Math.max(0.5, Math.min(2.5, Number(viewport.zoom) || 1));
     const maxPan = 0.35 + 0.5 * zoom;
@@ -989,9 +1078,12 @@ io.on('connection', (socket) => {
     socket.to(room.code).emit('viewport-updated', { viewport: room.viewport });
   });
 
-  socket.on('undo-stroke', async ({ code, page }) => {
-    const room = await getRoom(code);
-    if (!room) return;
+  socket.on('undo-stroke', async ({ code, page: rawPage }) => {
+    let page = rawPage;
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    if (!room || !p) return;
+    page = p;
     const pageKey = String(page);
     const list = room.strokesByPage[pageKey] || [];
     if (list.length > 0) {
@@ -1009,9 +1101,12 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('redo-stroke', async ({ code, page }) => {
-    const room = await getRoom(code);
-    if (!room) return;
+  socket.on('redo-stroke', async ({ code, page: rawPage }) => {
+    let page = rawPage;
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    if (!room || !p) return;
+    page = p;
     const pageKey = String(page);
     const redoList = room.redoByPage?.[pageKey] || [];
     const list = room.strokesByPage[pageKey] || [];
@@ -1028,9 +1123,12 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('clear-page', async ({ code, page }) => {
-    const room = await getRoom(code);
-    if (!room) return;
+  socket.on('clear-page', async ({ code, page: rawPage }) => {
+    let page = rawPage;
+    const room = await joinedRoom(code);
+    const p = room && validPage(room, page);
+    if (!room || !p) return;
+    page = p;
     const pageKey = String(page);
     room.strokesByPage[pageKey] = [];
     if (room.redoByPage) room.redoByPage[pageKey] = [];
@@ -1041,7 +1139,13 @@ io.on('connection', (socket) => {
   socket.on('disconnect', () => {
     if (joinedCode && rooms.has(joinedCode)) {
       const room = rooms.get(joinedCode);
+      const role = room.clients.get(socket.id);
       room.clients.delete(socket.id);
+      socket.to(joinedCode).emit('laser-end');
+      if (role === 'laptop' && ![...room.clients.values()].includes('laptop')) {
+        room.recordingState = { status: 'idle', seconds: 0 };
+        io.to(joinedCode).emit('recording-state', { state: room.recordingState });
+      }
       io.to(joinedCode).emit('presence-update', getPresence(room));
     }
   });
@@ -1068,6 +1172,7 @@ if (fs.existsSync(distDir)) {
       },
     })
   );
+  app.all('/api/*', (_req, res) => res.status(404).json({ error: 'Not found' }));
   app.get('*', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(distDir, 'index.html'));

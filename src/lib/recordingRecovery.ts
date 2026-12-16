@@ -48,9 +48,12 @@ function tx<T>(
   return new Promise((resolve, reject) => {
     const t = db.transaction(store, mode);
     const req = run(t.objectStore(store));
-    req.onsuccess = () => resolve(req.result);
+    let result: T;
+    req.onsuccess = () => { result = req.result; };
     req.onerror = () => reject(req.error || new Error('IndexedDB request failed'));
+    t.oncomplete = () => resolve(result);
     t.onerror = () => reject(t.error || new Error('IndexedDB transaction failed'));
+    t.onabort = () => reject(t.error || new Error('IndexedDB transaction aborted'));
   });
 }
 
@@ -87,7 +90,12 @@ export async function loadRecoveryMeta(
     const meta = await tx<RecordingRecoveryMeta | undefined>(db, 'meta', 'readonly', (s) =>
       s.get(code)
     );
-    return meta && meta.chunkCount > 0 ? meta : null;
+    if (!meta || meta.chunkCount <= 0) return null;
+    if (Date.now() - meta.updatedAt > 7 * 24 * 60 * 60 * 1000) {
+      await clearRecovery(code, meta.sessionId).catch(() => {});
+      return null;
+    }
+    return meta;
   } finally {
     db.close();
   }
@@ -103,7 +111,8 @@ export async function loadRecoveryChunks(
       const blob = await tx<Blob | undefined>(db, 'chunks', 'readonly', (s) =>
         s.get(chunkKey(meta.sessionId, i))
       );
-      if (blob && blob.size > 0) chunks.push(blob);
+      if (!blob || blob.size <= 0) throw new Error(`Missing recovery chunk ${i}`);
+      chunks.push(blob);
     }
     return chunks;
   } finally {
@@ -118,15 +127,22 @@ export async function clearRecovery(code: string, sessionId?: string): Promise<v
       s.get(code)
     );
     const sid = sessionId || meta?.sessionId;
-    const count = meta && meta.sessionId === sid ? meta.chunkCount : 0;
-    await tx(db, 'meta', 'readwrite', (s) => s.delete(code));
+    // Never delete a newer session's meta (delayed cleanup race).
+    if (meta && (!sessionId || meta.sessionId === sessionId)) {
+      await tx(db, 'meta', 'readwrite', (s) => s.delete(code));
+    }
     if (sid) {
-      // Delete a generous range so orphaned chunks from a longer
-      // interrupted session do not linger and eat the storage quota.
-      const upper = Math.max(count, 0);
-      for (let i = 0; i < upper; i++) {
-        await tx(db, 'chunks', 'readwrite', (s) => s.delete(chunkKey(sid, i)));
-      }
+      // Delete every chunk for this session by key prefix, including
+      // orphans saved after the last meta write.
+      await new Promise<void>((resolve, reject) => {
+        const t = db.transaction('chunks', 'readwrite');
+        const range = IDBKeyRange.bound(`${sid}:`, `${sid}:\uffff`);
+        const req = t.objectStore('chunks').delete(range);
+        req.onerror = () => reject(req.error || new Error('IndexedDB delete failed'));
+        t.oncomplete = () => resolve();
+        t.onerror = () => reject(t.error || new Error('IndexedDB transaction failed'));
+        t.onabort = () => reject(t.error || new Error('IndexedDB transaction aborted'));
+      });
     }
   } finally {
     db.close();

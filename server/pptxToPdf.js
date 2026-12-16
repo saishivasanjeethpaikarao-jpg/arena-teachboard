@@ -81,8 +81,9 @@ function extractParagraphsWithStyle(spXml) {
   return paragraphs;
 }
 
+const sanitizeWinAnsi = (s) => String(s).replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ');
 function wrapText(text, font, fontSize, maxWidth) {
-  const words = text.split(/\s+/);
+  const words = sanitizeWinAnsi(text).split(/\s+/);
   const lines = [];
   let current = '';
 
@@ -102,6 +103,13 @@ function wrapText(text, font, fontSize, maxWidth) {
 
 export async function convertPptxToPdf(pptxBuffer) {
   const zip = await JSZip.loadAsync(pptxBuffer);
+  const entries = Object.values(zip.files);
+  if (entries.length > 2000) throw new Error('PPTX has too many files.');
+  let uncompressed = 0;
+  for (const e of entries) {
+    uncompressed += e._data?.uncompressedSize || 0;
+    if (uncompressed > 300 * 1024 * 1024) throw new Error('PPTX expands too large.');
+  }
 
   // Read presentation slide size in EMUs (defaults to 16:9 12192000 x 6858000)
   let sldCx = 12192000;
@@ -115,13 +123,30 @@ export async function convertPptxToPdf(pptxBuffer) {
     }
   }
 
-  const slideEntries = Object.keys(zip.files)
+  let slideEntries = Object.keys(zip.files)
     .map((name) => {
       const match = name.match(/^ppt\/slides\/slide(\d+)\.xml$/i);
       return match ? { name, num: Number(match[1]) } : null;
     })
     .filter(Boolean)
     .sort((a, b) => a.num - b.num);
+  // True presentation order from presentation.xml + rels (reordered decks).
+  try {
+    const presXml = zip.files['ppt/presentation.xml'] ? await zip.files['ppt/presentation.xml'].async('string') : '';
+    const relsXml = zip.files['ppt/_rels/presentation.xml.rels'] ? await zip.files['ppt/_rels/presentation.xml.rels'].async('string') : '';
+    const relMap = {};
+    for (const m of relsXml.matchAll(/<Relationship\b[^>]*Id="([^"]+)"[^>]*Target="([^"]+)"/g)) relMap[m[1]] = m[2];
+    const ordered = [];
+    for (const m of presXml.matchAll(/<p:sldId\b[^>]*r:id="([^"]+)"[^>]*>/g)) {
+      const target = relMap[m[1]];
+      if (!target) continue;
+      const name = target.startsWith('ppt/') ? target : `ppt/${target.replace(/^\//, '')}`;
+      const num = Number(name.match(/slide(\d+)\.xml$/i)?.[1]);
+      if (zip.files[name] && num) ordered.push({ name, num });
+    }
+    if (ordered.length) slideEntries = ordered;
+  } catch { /* fall back to filename order */ }
+  if (slideEntries.length > 300) throw new Error('PPTX has too many slides (max 300).');
 
   if (slideEntries.length === 0) {
     throw new Error('No slides found in this PPTX file.');

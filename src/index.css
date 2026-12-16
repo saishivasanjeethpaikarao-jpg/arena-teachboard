@@ -35,4 +35,4 @@
 
 /* While recording, in-canvas labels/buttons must not enter the video. */
 .recording-crop button,
-.recording-crop [data-recording-hide] { display: none !important; }
+.recording-crop [data-recording-hide] { visibility: hidden !important; pointer-events: none !important; }

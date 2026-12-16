@@ -203,7 +203,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
   onViewportChange,
 }) => {
   const slideRefs = useRef<Record<number, HTMLDivElement | null>>({});
-  const lastScrolledPageRef = useRef<number>(currentPage);
+  const lastScrolledPageRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const prevViewportRef = useRef(viewport);
@@ -377,11 +377,12 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
 
   useEffect(() => {
     if (lastScrolledPageRef.current === currentPage) return;
+    const isFirstScroll = lastScrolledPageRef.current === null;
     lastScrolledPageRef.current = currentPage;
     const target = slideRefs.current[currentPage];
     if (target) {
       target.scrollIntoView({
-        behavior: viewportRef.current.zoom === 1 ? 'smooth' : 'auto',
+        behavior: !isFirstScroll && viewportRef.current.zoom === 1 ? 'smooth' : 'auto',
         block: 'center',
       });
     }
@@ -433,6 +434,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
       className={`h-full w-full overflow-auto px-3 py-6 sm:px-8 ${
         viewport.zoom === 1 && viewport.panX === 0 && viewport.panY === 0
           ? 'snap-y snap-mandatory'

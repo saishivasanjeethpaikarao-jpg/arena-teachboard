@@ -522,10 +522,24 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     if (!activeStrokeRef.current) return;
     e.preventDefault();
 
+    const finalPt = getNormalizedPoint(e);
+    const pts = activeStrokeRef.current.points;
+    const prevPt = pts[pts.length - 1];
+    if (!prevPt || Math.hypot(finalPt.x - prevPt.x, finalPt.y - prevPt.y) >= 0.0012) {
+      pts.push(finalPt);
+      pendingPointsRef.current.push(finalPt);
+    }
     flushPoints();
     const completed = activeStrokeRef.current;
     activeStrokeRef.current = null;
     onStrokeEnd?.(completed);
+  };
+
+  const cancelPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try { drawCanvasRef.current?.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    panStartRef.current = null;
+    setEraserPoint(null);
+    cancelActiveStroke();
   };
 
   // Anchor offset of a client point from the stage centre, in stage-size
@@ -628,6 +642,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
       className="relative flex h-full w-full items-center justify-center overflow-hidden"
       style={disableZoomGestures ? undefined : { touchAction: 'none' }}
     >
@@ -670,7 +685,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
-            onPointerCancel={finishStroke}
+            onPointerCancel={cancelPointer}
             className={`absolute inset-0 block ${
               tool === 'pan' || (!interactive && allowPanOnDrag)
                 ? 'touch-draw-surface cursor-grab active:cursor-grabbing'

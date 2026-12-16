@@ -200,6 +200,7 @@ export function registerAuthRoutes(app) {
     }
     const redirectUri = `${getRequestOrigin(req)}/auth/google/callback`;
     const state = crypto.randomBytes(16).toString('hex');
+    res.cookie('tb_oauth_state', state, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', maxAge: 10 * 60 * 1000, path: '/' });
     const params = new URLSearchParams({
       client_id: process.env.GOOGLE_CLIENT_ID,
       redirect_uri: redirectUri,
@@ -215,7 +216,8 @@ export function registerAuthRoutes(app) {
   // Google OAuth 2.0 callback
   app.get('/auth/google/callback', async (req, res) => {
     const code = req.query.code;
-    if (!code || !isGoogleOAuthConfigured()) {
+    const expectedState = String(req.headers.cookie || '').split(';').map((s) => s.trim()).find((s) => s.startsWith('tb_oauth_state='))?.slice('tb_oauth_state='.length);
+    if (!code || !isGoogleOAuthConfigured() || !expectedState || req.query.state !== expectedState) {
       return res.redirect('/?authError=google_auth_failed');
     }
 
@@ -264,6 +266,13 @@ export function registerAuthRoutes(app) {
 
   // Local / Demo teacher sign-in when Google OAuth keys aren't set
   app.post('/api/auth/demo', async (req, res) => {
+    // Demo login is only for local/dev without Google. Never in production
+    // or when real Google auth is configured (impersonation risk).
+    if (process.env.NODE_ENV === 'production' || isGoogleOAuthConfigured()) {
+      if (process.env.ALLOW_DEMO_AUTH !== '1') {
+        return res.status(404).json({ error: 'Not found' });
+      }
+    }
     try {
       const email = String(req.body?.email || 'teacher@arenaai.in')
         .trim()

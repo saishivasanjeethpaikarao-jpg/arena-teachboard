@@ -55,6 +55,8 @@ export interface RoomState {
   canvasSettings?: CanvasSettings;
   viewport?: ViewportState;
   presence: RoomPresence;
+  present?: boolean;
+  recordingState?: { status: 'idle' | 'recording' | 'paused'; seconds: number };
   updatedAt?: number;
 }
 
