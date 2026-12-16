@@ -51,6 +51,14 @@ import {
   type PDFDocProxy,
 } from '../lib/pdfRenderer';
 import { useRoomSocket } from '../lib/useRoomSocket';
+import {
+  clearRecovery,
+  loadRecoveryChunks,
+  loadRecoveryMeta,
+  saveRecoveryChunk,
+  saveRecoveryMeta,
+  type RecordingRecoveryMeta,
+} from '../lib/recordingRecovery';
 import type { LibraryItem } from '../types';
 
 interface LaptopRoomProps {
@@ -118,6 +126,20 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
+  // Recording source: slide-only crop of this tab, a chosen window, or
+  // the entire screen (the pre-crop screen-share behaviour).
+  const [recordSource, setRecordSource] = useState<'tab' | 'window' | 'screen'>(() => {
+    try {
+      const saved = window.localStorage.getItem('teachboard-record-source');
+      return saved === 'window' || saved === 'screen' ? saved : 'tab';
+    } catch { return 'tab'; }
+  });
+  // Refresh/crash recovery: chunks mirrored to IndexedDB while recording.
+  const [recoveryMeta, setRecoveryMeta] = useState<RecordingRecoveryMeta | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const recoverySessionRef = useRef<{ sessionId: string; chunkIndex: number; mimeType: string; failed: boolean } | null>(null);
+  const recordSecondsRef = useRef(0);
+  const recordingPausedRef = useRef(false);
   const recordingStreamsRef = useRef<MediaStream[]>([]);
   const recordingCropRef = useRef<HTMLDivElement>(null);
 
@@ -168,6 +190,103 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   }, [code, roomState?.hasFile, roomState?.fileVersion, pdf, setTotalPages]);
 
   // Recording timer: frozen while paused, so it shows saved lesson time.
+  useEffect(() => { recordSecondsRef.current = recordSeconds; }, [recordSeconds]);
+  useEffect(() => { recordingPausedRef.current = recordingPaused; }, [recordingPaused]);
+
+  // Warn before refresh/close while a recording is active or paused.
+  useEffect(() => {
+    if (!recording && !startingRecording) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ''; };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [recording, startingRecording]);
+
+  // Flush the latest chunk to recovery storage when the tab is hidden
+  // or being unloaded, so a refresh loses at most about a second.
+  useEffect(() => {
+    if (!recording) return;
+    const flush = () => {
+      try { mediaRecorderRef.current?.requestData(); } catch { /* inactive */ }
+    };
+    const onVis = () => { if (document.visibilityState === 'hidden') flush(); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('pagehide', flush);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('pagehide', flush);
+    };
+  }, [recording]);
+
+  // On entering the room, surface any recording saved before a refresh.
+  useEffect(() => {
+    let cancelled = false;
+    loadRecoveryMeta(code)
+      .then((meta) => { if (!cancelled && meta) setRecoveryMeta(meta); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [code]);
+
+  const persistRecoveryMeta = useCallback((status: 'recording' | 'paused') => {
+    const session = recoverySessionRef.current;
+    if (!session || session.failed) return;
+    saveRecoveryMeta({
+      code,
+      sessionId: session.sessionId,
+      mimeType: session.mimeType,
+      seconds: recordSecondsRef.current,
+      status,
+      chunkCount: session.chunkIndex,
+      updatedAt: Date.now(),
+    }).catch(() => { session.failed = true; });
+  }, [code]);
+
+  const downloadRecoveredRecording = async () => {
+    if (!recoveryMeta || recoveryBusy) return;
+    setRecoveryBusy(true);
+    try {
+      const chunks = await loadRecoveryChunks(recoveryMeta);
+      if (chunks.length === 0) throw new Error('no chunks');
+      const type = recoveryMeta.mimeType || 'video/webm';
+      const extension = type.includes('mp4') ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `lesson-${code}-recovered.${extension}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await clearRecovery(code, recoveryMeta.sessionId).catch(() => {});
+      setRecoveryMeta(null);
+      toast.success('Recovered Recording Downloaded', 'Play the file to check screen and voice. Start a new recording to continue the lesson.');
+    } catch {
+      toast.error('Recovery Failed', 'The saved recording could not be read. It has not been deleted; try again.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
+  const discardRecoveredRecording = async () => {
+    if (!recoveryMeta || recoveryBusy) return;
+    const ok = await confirm({
+      title: 'Delete recovered recording?',
+      message: 'The recording saved before the refresh will be permanently deleted.',
+      confirmLabel: 'Delete',
+      destructive: true,
+    });
+    if (!ok) return;
+    setRecoveryBusy(true);
+    try {
+      await clearRecovery(code, recoveryMeta.sessionId);
+      setRecoveryMeta(null);
+    } catch {
+      toast.error('Delete Failed', 'Could not delete the recovered recording. Try again.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (!recording) {
       setRecordSeconds(0);
@@ -508,18 +627,21 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     if (!recorder || recorder.state === 'inactive') return;
     try {
       if (pause && recorder.state === 'recording') {
+        try { recorder.requestData(); } catch { /* ignore */ }
         recorder.pause();
         setRecordingPaused(true);
+        window.setTimeout(() => persistRecoveryMeta('paused'), 300);
         toast.success('Recording Paused', 'Take your time. Press Play to continue the same recording.');
       } else if (!pause && recorder.state === 'paused') {
         recorder.resume();
         setRecordingPaused(false);
+        persistRecoveryMeta('recording');
         toast.success('Recording Resumed', 'Continuing the same recording file.');
       }
     } catch {
       toast.error('Pause Not Available', 'This browser could not pause recording. Keep recording or press Stop to save the file.');
     }
-  }, [toast]);
+  }, [toast, persistRecoveryMeta]);
 
   // Phone fullscreen Pause/Play controls the laptop recorder.
   useEffect(() => {
@@ -535,6 +657,17 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       return;
     }
     if (startingRecording) return;
+    if (recoveryMeta) {
+      const ok = await confirm({
+        title: 'Recovered recording waiting',
+        message: 'A recording saved before a refresh is waiting above. Starting a new recording will delete it. Download it first if you need it.',
+        confirmLabel: 'Delete & Record',
+        destructive: true,
+      });
+      if (!ok) return;
+      await clearRecovery(code, recoveryMeta.sessionId).catch(() => {});
+      setRecoveryMeta(null);
+    }
 
     if (!window.isSecureContext || !navigator.mediaDevices?.getDisplayMedia) {
       toast.error(
@@ -578,13 +711,24 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       try {
         // Prefer this tab, then crop to the slide/canvas element below.
         // That keeps every Teach Board control out of the saved video.
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: 30 },
-          audio: false,
-          preferCurrentTab: true,
-          selfBrowserSurface: 'include',
-          surfaceSwitching: 'exclude',
-        } as DisplayMediaStreamOptions);
+        displayStream = await navigator.mediaDevices.getDisplayMedia((recordSource === 'tab'
+          ? {
+              video: { frameRate: 30 },
+              audio: false,
+              preferCurrentTab: true,
+              selfBrowserSurface: 'include',
+              surfaceSwitching: 'exclude',
+            }
+          : {
+              // Window / Entire Screen: classic screen sharing, no crop.
+              video: {
+                frameRate: 30,
+                displaySurface: recordSource === 'screen' ? 'monitor' : 'window',
+              },
+              audio: false,
+              selfBrowserSurface: 'exclude',
+              surfaceSwitching: 'include',
+            }) as unknown as DisplayMediaStreamOptions);
       } catch (err) {
         toast.error('Screen Not Shared', recordingErrorMessage(err, 'screen'));
         return;
@@ -595,14 +739,14 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       // crop, so they never appear in the final file. If the teacher chose
       // a window/screen instead of this tab, cropTo fails and we stop with
       // a clear instruction instead of saving controls into the lesson.
-      const cropElement = recordingCropRef.current;
+      const cropElement = recordSource === 'tab' ? recordingCropRef.current : null;
       const videoTrack = displayStream.getVideoTracks()[0] as MediaStreamTrack & {
         cropTo?: (target: unknown) => Promise<void>;
       };
       const CropTargetCtor = (window as unknown as {
         CropTarget?: { fromElement: (el: Element) => Promise<unknown> };
       }).CropTarget;
-      if (!cropElement || !CropTargetCtor || typeof videoTrack.cropTo !== 'function') {
+      if (recordSource === 'tab' && (!cropElement || !CropTargetCtor || typeof videoTrack.cropTo !== 'function')) {
         toast.error(
           'Use Chrome or Edge',
           'Slide-only recording needs the latest Chrome or Edge. Open Teach Board there, click Record, and choose This Tab.'
@@ -610,8 +754,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         return;
       }
       try {
-        const cropTarget = await CropTargetCtor.fromElement(cropElement);
-        await videoTrack.cropTo(cropTarget);
+        if (recordSource === 'tab') {
+          const cropTarget = await CropTargetCtor!.fromElement(cropElement!);
+          await videoTrack.cropTo!(cropTarget);
+        }
       } catch {
         toast.error(
           'Choose This Tab',
@@ -645,8 +791,27 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         ? new MediaRecorder(combinedStream, { mimeType })
         : new MediaRecorder(combinedStream);
 
+      recoverySessionRef.current = {
+        sessionId: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`,
+        chunkIndex: 0,
+        mimeType: recorder.mimeType || mimeType || 'video/webm',
+        failed: false,
+      };
       recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) recordedChunksRef.current.push(e.data);
+        if (e.data.size <= 0) return;
+        recordedChunksRef.current.push(e.data);
+        const session = recoverySessionRef.current;
+        if (session && !session.failed) {
+          const index = session.chunkIndex++;
+          saveRecoveryChunk(session.sessionId, index, e.data)
+            .then(() => persistRecoveryMeta(recordingPausedRef.current ? 'paused' : 'recording'))
+            .catch(() => {
+              if (!session.failed) {
+                session.failed = true;
+                toast.error('Recovery Backup Full', 'Recording continues, but refresh protection stopped (browser storage full). Do not refresh until you press Stop.');
+              }
+            });
+        }
       };
 
       recorder.onerror = () => {
@@ -659,10 +824,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
       recorder.onstop = () => {
         stopRecordingTracks();
+        const finishedSession = recoverySessionRef.current;
+        recoverySessionRef.current = null;
         setRecording(false);
         setRecordingPaused(false);
         mediaRecorderRef.current = null;
         if (recordedChunksRef.current.length === 0) {
+          if (finishedSession) clearRecovery(code, finishedSession.sessionId).catch(() => {});
           toast.error('No Recording Saved', 'No video was captured. Click Record and share the Teach Board tab/window.');
           return;
         }
@@ -677,6 +845,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         a.click();
         document.body.removeChild(a);
         window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        if (finishedSession) {
+          // Final chunk arrives just before onstop; clear after download
+          // is triggered so recovery does not resurface next visit.
+          window.setTimeout(() => {
+            clearRecovery(code, finishedSession.sessionId).catch(() => {});
+          }, 1500);
+        }
         toast.success(
           'Recording Downloaded',
           micEnabled
@@ -695,7 +870,9 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       setRecording(true);
       toast.success(
         'Recording Started',
-        micEnabled ? 'Slide + microphone are recording. Controls will not appear in the video.' : 'Slide is recording. Controls will not appear in the video. Microphone is off.'
+        recordSource === 'tab'
+          ? micEnabled ? 'Slide + microphone are recording. Controls will not appear in the video.' : 'Slide is recording. Controls will not appear in the video. Microphone is off.'
+          : `${recordSource === 'screen' ? 'Entire screen' : 'Selected window'} is recording${micEnabled ? ' with microphone' : ''}. Everything visible in it will appear in the video.`
       );
     } catch (err) {
       console.error('Recording failed:', err);
@@ -982,6 +1159,25 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               </button>
             )}
 
+            {!recording && (
+              <select
+                value={recordSource}
+                onChange={(e) => {
+                  const v = e.target.value as 'tab' | 'window' | 'screen';
+                  setRecordSource(v);
+                  try { window.localStorage.setItem('teachboard-record-source', v); } catch { /* ignore */ }
+                }}
+                disabled={startingRecording}
+                className="cursor-pointer rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                title="What to record: slide only, a window, or the entire screen"
+                aria-label="Recording source"
+              >
+                <option value="tab">This Tab (slide only)</option>
+                <option value="window">Window</option>
+                <option value="screen">Entire Screen</option>
+              </select>
+            )}
+
             <button
               onClick={toggleRecording}
               disabled={startingRecording}
@@ -1050,6 +1246,35 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {/* Recovered recording banner (saved before a refresh/crash) */}
+      {recoveryMeta && !recording && !presentMode && (
+        <div className="flex flex-wrap items-center gap-3 border-b border-violet-200 bg-violet-50 px-4 py-2.5 text-xs font-medium text-violet-950">
+          <span className="flex items-center gap-2">
+            <Video className="h-4 w-4 shrink-0 text-[#7E03FC]" />
+            Recovered recording found ({formatDuration(recoveryMeta.seconds)}
+            {recoveryMeta.status === 'paused' ? ', was paused' : ''}) from before the page
+            refreshed. Download it, then start a new recording to continue.
+          </span>
+          <span className="ml-auto flex items-center gap-2">
+            <button
+              onClick={downloadRecoveredRecording}
+              disabled={recoveryBusy}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[#7E03FC] px-3 py-1.5 font-bold text-white transition hover:bg-[#6902D4] disabled:opacity-60"
+            >
+              <Download className="h-3.5 w-3.5" />
+              {recoveryBusy ? 'Preparing...' : 'Download Recovered'}
+            </button>
+            <button
+              onClick={discardRecoveredRecording}
+              disabled={recoveryBusy}
+              className="cursor-pointer rounded-lg border border-violet-300 bg-white px-3 py-1.5 font-semibold text-violet-900 transition hover:bg-violet-100 disabled:opacity-60"
+            >
+              Discard
+            </button>
+          </span>
         </div>
       )}
 
