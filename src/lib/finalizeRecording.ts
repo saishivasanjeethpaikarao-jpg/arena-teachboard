@@ -27,6 +27,12 @@ export async function finalizeRecordingBlob(blob: Blob): Promise<{ blob: Blob; e
     const videoTracks = await probe.getVideoTracks();
     const audioTracks = await probe.getAudioTracks();
     if (videoTracks.length === 0) throw new Error('Recording has no video track');
+    // A track header with no packets is the audio-only bug: reject early
+    // instead of converting an empty video track.
+    const inputVideoDuration = await videoTracks[0].computeDurationOrNull();
+    if (!inputVideoDuration || inputVideoDuration <= 0) {
+      throw new Error('Recording video track has no frames');
+    }
     const videoCodec = await videoTracks[0].getCodec();
     const audioCodec = audioTracks.length > 0 ? await audioTracks[0].getCodec() : null;
 
@@ -51,8 +57,10 @@ export async function finalizeRecordingBlob(blob: Blob): Promise<{ blob: Blob; e
           ? [{ codec: 'aac' }]
           : [
               { codec: 'aac', quality: new Quality({ bitrate: 128_000 }) },
-              ...(audioCodec === 'opus' ? [{ codec: 'opus' as const }] : []),
+              // MP3 before Opus copy: Windows Media Player plays MP3
+              // voice in MP4, but may stay silent on Opus-in-MP4.
               { codec: 'mp3', quality: new Quality({ bitrate: 128_000 }) },
+              ...(audioCodec === 'opus' ? [{ codec: 'opus' as const }] : []),
             ];
 
     let lastError: unknown = null;
@@ -105,12 +113,18 @@ export async function finalizeRecordingBlob(blob: Blob): Promise<{ blob: Blob; e
         const outVideoCodec = outVideo.length > 0 ? await outVideo[0].getCodec() : null;
         const outAudioCodec = outAudio.length > 0 ? await outAudio[0].getCodec() : null;
         const duration = await check.getDurationFromMetadata();
+        const outVideoDuration = outVideo.length > 0
+          ? await outVideo[0].computeDurationOrNull()
+          : null;
         check.dispose();
         if (outVideoCodec !== 'avc') throw new Error(`output video codec is ${outVideoCodec}, not avc`);
         if (audioTracks.length > 0 && outAudioCodec !== audioPlan.codec) {
           throw new Error(`output audio codec is ${outAudioCodec}, not ${audioPlan.codec}`);
         }
         if (duration !== null && !(duration > 0)) throw new Error('output has no duration');
+        if (!outVideoDuration || outVideoDuration <= 0) {
+          throw new Error('output video track has no frames');
+        }
 
         return { blob: outBlob, extension: 'mp4', remuxed: true };
       } catch (err) {

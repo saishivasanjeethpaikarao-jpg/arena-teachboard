@@ -61,6 +61,7 @@ import {
 } from '../lib/recordingRecovery';
 import type { LibraryItem } from '../types';
 import { finalizeRecordingBlob } from '../lib/finalizeRecording';
+import { createSlideCaptureStream } from '../lib/slideCapture';
 
 interface LaptopRoomProps {
   code: string;
@@ -129,12 +130,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const recordedChunksRef = useRef<Blob[]>([]);
   // Recording source: slide-only crop of this tab, a chosen window, or
   // the entire screen (the pre-crop screen-share behaviour).
-  const [recordSource, setRecordSource] = useState<'tab' | 'window' | 'screen'>(() => {
-    try {
-      const saved = window.localStorage.getItem('teachboard-record-source');
-      return saved === 'window' || saved === 'screen' ? saved : 'tab';
-    } catch { return 'tab'; }
-  });
+  // Always default to slide-only. A remembered Window choice silently
+  // baked controls/timing into the lesson video, so it is not persisted.
+  const [recordSource, setRecordSource] = useState<'tab' | 'window' | 'screen'>('tab');
+  const slideCaptureStopRef = useRef<(() => void) | null>(null);
   // Refresh/crash recovery: chunks mirrored to IndexedDB while recording.
   const [recoveryMeta, setRecoveryMeta] = useState<RecordingRecoveryMeta | null>(null);
   const [recoveryBusy, setRecoveryBusy] = useState(false);
@@ -608,6 +607,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   };
 
   const stopRecordingTracks = () => {
+    slideCaptureStopRef.current?.();
+    slideCaptureStopRef.current = null;
     recordingStreamsRef.current.forEach((stream) =>
       stream.getTracks().forEach((track) => track.stop())
     );
@@ -755,85 +756,46 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         }
       }
 
-      // 2) Screen/tab. Display audio is intentionally off: the teacher's
-      //    microphone is the audio track saved with the lesson.
-      try {
-        // Prefer this tab, then crop to the slide/canvas element below.
-        // That keeps every Teach Board control out of the saved video.
-        displayStream = await navigator.mediaDevices.getDisplayMedia((recordSource === 'tab'
-          ? {
-              video: { frameRate: 30, width: { max: 1920 }, height: { max: 1080 } },
-              audio: false,
-              preferCurrentTab: true,
-              selfBrowserSurface: 'include',
-              surfaceSwitching: 'exclude',
-            }
-          : {
-              // Window / Entire Screen: classic screen sharing, no crop.
-              video: {
-                frameRate: 30,
-                width: { max: 1920 },
-                height: { max: 1080 },
-                displaySurface: recordSource === 'screen' ? 'monitor' : 'window',
-              },
-              audio: false,
-              selfBrowserSurface: 'exclude',
-              surfaceSwitching: 'include',
-            }) as unknown as DisplayMediaStreamOptions);
-      } catch (err) {
-        toast.error('Screen Not Shared', recordingErrorMessage(err, 'screen'));
-        return;
-      }
-
-      // Region Capture: record ONLY the slide/canvas area. Pause/Play,
-      // toolbar, Present pill, phone panel and browser UI are outside the
-      // crop, so they never appear in the final file. If the teacher chose
-      // a window/screen instead of this tab, cropTo fails and we stop with
-      // a clear instruction instead of saving controls into the lesson.
-      const surface = (displayStream.getVideoTracks()[0]?.getSettings() as MediaTrackSettings & { displaySurface?: string })?.displaySurface;
-      const expectedSurface = recordSource === 'tab' ? 'browser' : recordSource === 'window' ? 'window' : 'monitor';
-      if (surface && surface !== expectedSurface) {
-        toast.error('Wrong Screen Selected', recordSource === 'tab'
-          ? 'Please choose This Tab / the Teach Board tab, not a window or entire screen.'
-          : `Please choose ${recordSource === 'window' ? 'a Window' : 'Entire Screen'} in the share picker.`);
-        return;
-      }
-      const cropElement = recordSource === 'tab' ? recordingCropRef.current : null;
-      if (recordSource === 'tab' && cropElement) {
-        const rect = cropElement.getBoundingClientRect();
-        if (rect.width < 100 || rect.height < 100) {
+      // 2) Video source. Display audio is intentionally off: the
+      //    teacher's microphone is the audio track saved with the lesson.
+      if (recordSource === 'tab') {
+        // Slide-only: composite the PDF + annotation canvases directly.
+        // No share picker, and DOM controls/timing/toasts physically
+        // cannot enter the file. (RestrictionTarget produced audio-only
+        // files on the teacher's PC, so it is no longer used.)
+        const cropElement = recordingCropRef.current;
+        const capture = cropElement ? createSlideCaptureStream(cropElement) : null;
+        if (!capture) {
           toast.error('Slide Not Visible', 'The slide area is too small or hidden. Make the lesson visible, then press Record again.');
           return;
         }
-      }
-      const videoTrack = displayStream.getVideoTracks()[0] as MediaStreamTrack & {
-        restrictTo?: (target: unknown) => Promise<void>;
-      };
-      const RestrictionTargetCtor = (window as unknown as {
-        RestrictionTarget?: { fromElement: (el: Element) => Promise<unknown> };
-      }).RestrictionTarget;
-      // RestrictionTarget captures ONLY the slide element's subtree.
-      // Occluding UI (Recording pill, Pause/Play/Stop, timing, toasts)
-      // stays visible to the teacher but is excluded from the file.
-      // CropTarget would bake those overlays in, so never fall back to it.
-      if (recordSource === 'tab' && (!cropElement || !RestrictionTargetCtor || typeof videoTrack.restrictTo !== 'function')) {
-        toast.error(
-          'Update Chrome or Edge',
-          'Slide-only recording without controls in the video needs the latest Chrome or Edge. Please update the browser, then click Record and choose This Tab.'
-        );
-        return;
-      }
-      try {
-        if (recordSource === 'tab') {
-          const restrictionTarget = await RestrictionTargetCtor!.fromElement(cropElement!);
-          await videoTrack.restrictTo!(restrictionTarget);
+        displayStream = capture.stream;
+        slideCaptureStopRef.current = capture.stop;
+      } else {
+        // Window / Entire Screen: classic screen sharing. Everything
+        // visible, including controls and timing, will be in the video.
+        try {
+          displayStream = await navigator.mediaDevices.getDisplayMedia({
+            video: {
+              frameRate: 30,
+              width: { max: 1920 },
+              height: { max: 1080 },
+              displaySurface: recordSource === 'screen' ? 'monitor' : 'window',
+            },
+            audio: false,
+            selfBrowserSurface: 'exclude',
+            surfaceSwitching: 'include',
+          } as unknown as DisplayMediaStreamOptions);
+        } catch (err) {
+          toast.error('Screen Not Shared', recordingErrorMessage(err, 'screen'));
+          return;
         }
-      } catch {
-        toast.error(
-          'Choose This Tab',
-          'Recording was not started because controls would appear in the video. Click Record again and choose This Tab / Teach Board tab, then Share.'
-        );
-        return;
+        const surface = (displayStream.getVideoTracks()[0]?.getSettings() as MediaTrackSettings & { displaySurface?: string })?.displaySurface;
+        const expectedSurface = recordSource === 'window' ? 'window' : 'monitor';
+        if (surface && surface !== expectedSurface) {
+          toast.error('Wrong Screen Selected', `Please choose ${recordSource === 'window' ? 'a Window' : 'Entire Screen'} in the share picker.`);
+          return;
+        }
       }
 
       micStream?.getAudioTracks().forEach((track) => { track.enabled = true; });
@@ -976,12 +938,19 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             clearRecovery(code, finishedSession.sessionId).catch(() => {});
           }, 1500);
         }
-        toast.success(
-          'Recording Downloaded',
-          startedWithMicRef.current
-            ? 'Play the downloaded file to check your screen and voice.'
-            : 'Screen recording downloaded (microphone was off).'
-        );
+        if (!finalized.remuxed) {
+          toast.error(
+            'Video Conversion Failed',
+            'The original recording was downloaded instead. If it opens as audio-only in Media Player, play it in Chrome/VLC and tell us — do not delete it.'
+          );
+        } else {
+          toast.success(
+            'Recording Downloaded',
+            startedWithMicRef.current
+              ? 'Play the downloaded file to check your screen and voice.'
+              : 'Screen recording downloaded (microphone was off).'
+          );
+        }
       };
 
       displayStream.getVideoTracks()[0].onended = () => {
@@ -1323,7 +1292,12 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 onChange={(e) => {
                   const v = e.target.value as 'tab' | 'window' | 'screen';
                   setRecordSource(v);
-                  try { window.localStorage.setItem('teachboard-record-source', v); } catch { /* ignore */ }
+                  if (v !== 'tab') {
+                    toast.error(
+                      'Controls Will Appear In Video',
+                      `${v === 'window' ? 'Window' : 'Entire Screen'} records everything visible, including Pause/Stop, timing and notifications. For a clean slide-only video, choose This Tab (slide only).`
+                    );
+                  }
                 }}
                 disabled={startingRecording}
                 className="cursor-pointer rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
@@ -1711,7 +1685,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             </div>
           )}
 
-          {recording && presentMode && (
+          {/* Hide also hides the recording pill/timing from screen;
+              recording continues, only the transparent restore button
+              remains. Show Controls brings the pill back. */}
+          {recording && presentMode && !presentControlsHidden && (
             <div className="fixed top-4 right-4 z-40 flex h-11 items-center gap-2 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md" role="status" aria-live="polite">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${recordingPaused ? 'bg-amber-400' : 'bg-red-500 animate-pulse'}`} />
               {recordingPreviewStream && (
