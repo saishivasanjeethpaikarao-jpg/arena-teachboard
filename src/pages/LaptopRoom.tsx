@@ -60,6 +60,7 @@ import {
   type RecordingRecoveryMeta,
 } from '../lib/recordingRecovery';
 import type { LibraryItem } from '../types';
+import { finalizeRecordingBlob } from '../lib/finalizeRecording';
 
 interface LaptopRoomProps {
   code: string;
@@ -254,8 +255,9 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       const chunks = await loadRecoveryChunks(recoveryMeta);
       if (chunks.length === 0) throw new Error('no chunks');
       const type = recoveryMeta.mimeType || 'video/webm';
-      const extension = type.includes('mp4') ? 'mp4' : 'webm';
-      const blob = new Blob(chunks, { type });
+      const finalized = await finalizeRecordingBlob(new Blob(chunks, { type }));
+      const extension = finalized.extension;
+      const blob = finalized.blob;
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -805,22 +807,26 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         }
       }
       const videoTrack = displayStream.getVideoTracks()[0] as MediaStreamTrack & {
-        cropTo?: (target: unknown) => Promise<void>;
+        restrictTo?: (target: unknown) => Promise<void>;
       };
-      const CropTargetCtor = (window as unknown as {
-        CropTarget?: { fromElement: (el: Element) => Promise<unknown> };
-      }).CropTarget;
-      if (recordSource === 'tab' && (!cropElement || !CropTargetCtor || typeof videoTrack.cropTo !== 'function')) {
+      const RestrictionTargetCtor = (window as unknown as {
+        RestrictionTarget?: { fromElement: (el: Element) => Promise<unknown> };
+      }).RestrictionTarget;
+      // RestrictionTarget captures ONLY the slide element's subtree.
+      // Occluding UI (Recording pill, Pause/Play/Stop, timing, toasts)
+      // stays visible to the teacher but is excluded from the file.
+      // CropTarget would bake those overlays in, so never fall back to it.
+      if (recordSource === 'tab' && (!cropElement || !RestrictionTargetCtor || typeof videoTrack.restrictTo !== 'function')) {
         toast.error(
-          'Use Chrome or Edge',
-          'Slide-only recording needs the latest Chrome or Edge. Open Teach Board there, click Record, and choose This Tab.'
+          'Update Chrome or Edge',
+          'Slide-only recording without controls in the video needs the latest Chrome or Edge. Please update the browser, then click Record and choose This Tab.'
         );
         return;
       }
       try {
         if (recordSource === 'tab') {
-          const cropTarget = await CropTargetCtor!.fromElement(cropElement!);
-          await videoTrack.cropTo!(cropTarget);
+          const restrictionTarget = await RestrictionTargetCtor!.fromElement(cropElement!);
+          await videoTrack.restrictTo!(restrictionTarget);
         }
       } catch {
         toast.error(
@@ -917,7 +923,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         }
       };
 
-      recorder.onstop = () => {
+      recorder.onstop = async () => {
         stopRecordingTracks();
         const finishedSession = recoverySessionRef.current;
         recoverySessionRef.current = null;
@@ -931,9 +937,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
           return;
         }
         const type = recorder.mimeType || mimeType || 'video/webm';
-        const extension = type.includes('mp4') ? 'mp4' : 'webm';
-        const blob = new Blob(recordedChunksRef.current, { type });
+        const rawBlob = new Blob(recordedChunksRef.current, { type });
         recordedChunksRef.current = [];
+        // MediaRecorder MP4/WebM often has no seek index/duration, so
+        // Windows players cannot forward. Remux to seekable fast-start MP4.
+        const finalized = await finalizeRecordingBlob(rawBlob);
+        const blob = finalized.blob;
+        const extension = finalized.extension;
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
