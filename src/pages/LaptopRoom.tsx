@@ -425,10 +425,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   }, [remotePresent, presentMode]);
 
   const togglePresentMode = async () => {
-    if (recording || startingRecording) {
-      toast.error('Recording In Progress', 'Stop the recording before changing Present mode, so the video size does not change mid-lesson.');
-      return;
-    }
+    // Present/fullscreen is allowed while recording: the slide element
+    // stays mounted, so RestrictionTarget keeps capturing only the slide
+    // (controls stay out of the file), and finalizeRecording normalizes
+    // the frame-size change into one valid H.264 stream.
     if (!presentMode) {
       emitTogglePresent(true);
       setPresentMode(true);
@@ -848,11 +848,28 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       recordingStreamsRef.current = [displayStream, ...(micStream ? [micStream] : [])];
       recordedChunksRef.current = [];
 
-      // MP4 first: Windows' default player often plays WebM video but
-      // silently drops its Opus voice track, so teachers hear no voice.
+      // H.264 MP4 first, with explicit codec strings: a bare 'video/mp4'
+      // lets Chrome pick AV1/HEVC, which Windows Media Player cannot
+      // decode (the file opens as audio-only). If H.264 recording is
+      // unavailable, record WebM and finalizeRecording transcodes it to
+      // H.264 + AAC before download.
       const mimeCandidates = micStream
-        ? ['video/mp4;codecs=avc1,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-        : ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+        ? [
+            'video/mp4;codecs=avc1.640028,mp4a.40.2',
+            'video/mp4;codecs=avc1.4D4028,mp4a.40.2',
+            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/webm;codecs=vp9,opus',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+          ]
+        : [
+            'video/mp4;codecs=avc1.640028',
+            'video/mp4;codecs=avc1.4D4028',
+            'video/mp4;codecs=avc1.42E01E',
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm',
+          ];
       let recorder: MediaRecorder | null = null;
       let mimeType: string | undefined;
       for (const candidate of mimeCandidates) {
