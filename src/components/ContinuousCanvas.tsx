@@ -35,6 +35,7 @@ interface LazySlideItemProps {
   onLaserMove?: (page: number, point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
+  renderMinWidth?: number;
 }
 
 const LazySlideItem: React.FC<LazySlideItemProps> = ({
@@ -62,6 +63,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
   onLaserMove,
   onLaserEnd,
   onViewportChange,
+  renderMinWidth,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(pageNum === 1);
@@ -142,6 +144,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
             onLaserMove={(pt) => onLaserMove?.(pageNum, pt)}
             onLaserEnd={onLaserEnd}
             onViewportChange={onViewportChange}
+            renderMinWidth={renderMinWidth}
           />
         ) : (
           <div className="flex h-full w-full items-center justify-center rounded-xl border border-dashed border-slate-300/60 bg-white/40 text-xs font-medium text-slate-400">
@@ -176,6 +179,7 @@ interface ContinuousCanvasProps {
   onLaserMove?: (page: number, point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
+  renderMinWidth?: number;
 }
 
 export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
@@ -201,6 +205,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
   onLaserMove,
   onLaserEnd,
   onViewportChange,
+  renderMinWidth,
 }) => {
   const slideRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const lastScrolledPageRef = useRef<number | null>(null);
@@ -490,6 +495,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
               onLaserMove={onLaserMove}
               onLaserEnd={onLaserEnd}
               onViewportChange={onViewportChange}
+              renderMinWidth={renderMinWidth}
             />
           );
         })}

@@ -32,6 +32,8 @@ interface SlideCanvasProps {
   onLaserMove?: (point: Point) => void;
   onLaserEnd?: () => void;
   onViewportChange?: (next: ViewportState | ((prev: ViewportState) => ViewportState)) => void;
+  /** Minimum PDF raster width; matches selected recording quality. */
+  renderMinWidth?: number;
 }
 
 const DEFAULT_CANVAS_SETTINGS: CanvasSettings = {
@@ -117,6 +119,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   onLaserMove,
   onLaserEnd,
   onViewportChange,
+  renderMinWidth,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -267,7 +270,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         (task) => {
           renderTaskRef.current = task;
         },
-        isMobile ? 1400 : 1800,
+        Math.max(isMobile ? 1400 : 1800, renderMinWidth ?? 0),
         renderZoom
       );
 
@@ -283,8 +286,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
       if (drawCanvasRef.current) {
         const dpr = Math.min((window.devicePixelRatio || 1) * 1.5, 3);
-        const targetW = Math.round(fitStageW * dpr);
-        const targetH = Math.round(fitStageH * dpr);
+        const targetW = Math.max(Math.round(fitStageW * dpr), Math.min(renderMinWidth ?? 0, 3840));
+        const targetH = Math.round(targetW * (fitStageH / Math.max(1, fitStageW)));
         // Resizing a canvas clears it; only do it when the size truly
         // changed so settled-zoom re-rasters don't blank the strokes.
         if (
@@ -293,6 +296,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         ) {
           drawCanvasRef.current.width = targetW;
           drawCanvasRef.current.height = targetH;
+          renderStrokesToCanvas(drawCanvasRef.current, strokes, remoteActiveStrokes);
         }
         drawCanvasRef.current.style.width = `${fitStageW}px`;
         drawCanvasRef.current.style.height = `${fitStageH}px`;
@@ -308,7 +312,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       cancelled = true;
       renderTaskRef.current?.cancel();
     };
-  }, [pdf, pageNumber, containerSize, docScale, isFullSlide, settledZoom]);
+  }, [pdf, pageNumber, containerSize, docScale, isFullSlide, settledZoom, renderMinWidth]);
 
   useEffect(() => {
     if (!drawCanvasRef.current || stageSize.width === 0) return;

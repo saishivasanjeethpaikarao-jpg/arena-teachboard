@@ -61,7 +61,7 @@ import {
 } from '../lib/recordingRecovery';
 import type { LibraryItem } from '../types';
 import { finalizeRecordingBlob } from '../lib/finalizeRecording';
-import { createSlideCaptureStream } from '../lib/slideCapture';
+import { createSlideCaptureStream, RECORDING_QUALITY_PRESETS, type RecordingQuality } from '../lib/slideCapture';
 
 interface LaptopRoomProps {
   code: string;
@@ -133,6 +133,9 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   // Always default to slide-only. A remembered Window choice silently
   // baked controls/timing into the lesson video, so it is not persisted.
   const [recordSource, setRecordSource] = useState<'tab' | 'window' | 'screen'>('tab');
+  const [recordQuality, setRecordQuality] = useState<RecordingQuality>(() => {
+    try { const v = localStorage.getItem('teachboard-record-quality'); return v && v in RECORDING_QUALITY_PRESETS ? (v as RecordingQuality) : '1080'; } catch { return '1080'; }
+  });
   const slideCaptureStopRef = useRef<(() => void) | null>(null);
   // Refresh/crash recovery: chunks mirrored to IndexedDB while recording.
   const [recoveryMeta, setRecoveryMeta] = useState<RecordingRecoveryMeta | null>(null);
@@ -764,7 +767,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         // cannot enter the file. (RestrictionTarget produced audio-only
         // files on the teacher's PC, so it is no longer used.)
         const cropElement = recordingCropRef.current;
-        const capture = cropElement ? createSlideCaptureStream(cropElement) : null;
+        const capture = cropElement ? createSlideCaptureStream(cropElement, recordQuality) : null;
         if (!capture) {
           toast.error('Slide Not Visible', 'The slide area is too small or hidden. Make the lesson visible, then press Record again.');
           return;
@@ -778,8 +781,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
           displayStream = await navigator.mediaDevices.getDisplayMedia({
             video: {
               frameRate: 30,
-              width: { max: 1920 },
-              height: { max: 1080 },
+              width: { max: RECORDING_QUALITY_PRESETS[recordQuality].width },
+              height: { max: RECORDING_QUALITY_PRESETS[recordQuality].height },
               displaySurface: recordSource === 'screen' ? 'monitor' : 'window',
             },
             audio: false,
@@ -839,7 +842,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         try {
           recorder = new MediaRecorder(combinedStream, {
             mimeType: candidate,
-            videoBitsPerSecond: 3_000_000,
+            videoBitsPerSecond: RECORDING_QUALITY_PRESETS[recordQuality].videoBitsPerSecond,
             audioBitsPerSecond: 128_000,
           });
           mimeType = candidate;
@@ -847,7 +850,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         } catch { /* try next format */ }
       }
       if (!recorder) {
-        recorder = new MediaRecorder(combinedStream, { videoBitsPerSecond: 3_000_000 });
+        recorder = new MediaRecorder(combinedStream, { videoBitsPerSecond: RECORDING_QUALITY_PRESETS[recordQuality].videoBitsPerSecond });
       }
       startedWithMicRef.current = Boolean(micStream);
       setRecordingPreviewStream(combinedStream);
@@ -1309,6 +1312,21 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 <option value="screen">Entire Screen</option>
               </select>
             )}
+            {!recording && (
+              <select
+                value={recordQuality}
+                onChange={(e) => { const v = e.target.value as RecordingQuality; setRecordQuality(v); try { localStorage.setItem('teachboard-record-quality', v); } catch {} }}
+                disabled={startingRecording}
+                className="cursor-pointer rounded-xl border border-slate-200 bg-white px-2 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60"
+                title="Recording quality. 2K/4K need a powerful PC and make large files."
+                aria-label="Recording quality"
+              >
+                <option value="720">HD 720p</option>
+                <option value="1080">Full HD 1080p</option>
+                <option value="1440">2K/QHD</option>
+                <option value="2160">4K</option>
+              </select>
+            )}
 
             <button
               onClick={toggleRecording}
@@ -1536,6 +1554,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               onSelectPage={(p) => changePage(p)}
               onDeletePage={!presentMode ? handleDeleteSlide : undefined}
               onViewportChange={updateViewport}
+              renderMinWidth={RECORDING_QUALITY_PRESETS[recordQuality].width}
             />
           ) : (
             <SlideCanvas
@@ -1549,6 +1568,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               interactive={false}
               allowPanOnDrag={panMode}
               onViewportChange={updateViewport}
+              renderMinWidth={RECORDING_QUALITY_PRESETS[recordQuality].width}
             />
               )}
             </div>

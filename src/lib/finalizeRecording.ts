@@ -42,7 +42,7 @@ export async function finalizeRecordingBlob(blob: Blob): Promise<{ blob: Blob; e
     // dimension-changing file many players reject or show as audio-only.
     const rawWidth = await videoTracks[0].getDisplayWidth();
     const rawHeight = await videoTracks[0].getDisplayHeight();
-    const scale = Math.min(1, 1920 / rawWidth, 1080 / rawHeight);
+    const scale = Math.min(1, 3840 / rawWidth, 2160 / rawHeight);
     const width = Math.max(2, Math.round((rawWidth * scale) / 2) * 2);
     const height = Math.max(2, Math.round((rawHeight * scale) / 2) * 2);
     probe.dispose();
@@ -83,7 +83,7 @@ export async function finalizeRecordingBlob(blob: Blob): Promise<{ blob: Blob; e
             fit: 'contain',
             // Quality forces a transcode; only set it when transcoding is
             // required, so H.264 recordings stay a fast stream-copy remux.
-            ...(videoCodec === 'avc' ? {} : { quality: new Quality({ bitrate: 3_000_000 }) }),
+            ...(videoCodec === 'avc' ? {} : { quality: new Quality({ bitrate: width > 2560 ? 35_000_000 : width > 1920 ? 16_000_000 : width > 1280 ? 8_000_000 : 5_000_000 }) }),
           },
           audio: audioPlan,
           showWarnings: false,
