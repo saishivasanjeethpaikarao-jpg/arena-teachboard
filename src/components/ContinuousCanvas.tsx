@@ -93,7 +93,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
         isCurrent ? 'ring-2 ring-[#7E03FC]/50' : ''
       }`}
     >
-      <div className="mb-2 flex items-center justify-between px-1">
+      <div data-recording-hide className="mb-2 flex items-center justify-between px-1">
         <span className="inline-flex items-center gap-1.5 rounded-md bg-slate-900/80 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-xs">
           <Lock className="h-3 w-3 text-amber-400" />
           Slide {pageNum} of {totalPages}

@@ -10,6 +10,10 @@ import type {
 } from '../types';
 import { clampViewport, zoomAtAnchor } from './viewport';
 
+export type RecordingStatus = 'idle' | 'recording' | 'paused';
+export interface RecordingState { status: RecordingStatus; seconds: number; }
+export interface RecordingCommand { action: 'pause' | 'resume'; id: number; }
+
 export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const roomCode = String(code || '').toUpperCase();
   const socketRef = useRef<Socket | null>(null);
@@ -78,6 +82,8 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     }
   }, []);
   const [remotePresent, setRemotePresent] = useState<boolean | null>(null);
+  const [recordingState, setRecordingState] = useState<RecordingState>({ status: 'idle', seconds: 0 });
+  const [recordingCommand, setRecordingCommand] = useState<RecordingCommand | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -166,6 +172,16 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('present-toggled', ({ present }: { present: boolean }) => {
       setRemotePresent(present);
+    });
+
+    socket.on('recording-state', ({ state }: { state: RecordingState }) => {
+      if (state && ['idle', 'recording', 'paused'].includes(state.status)) {
+        setRecordingState({ status: state.status, seconds: Math.max(0, Number(state.seconds) || 0) });
+      }
+    });
+
+    socket.on('recording-command', ({ action, id }: RecordingCommand) => {
+      if (action === 'pause' || action === 'resume') setRecordingCommand({ action, id: Number(id) || Date.now() });
     });
 
     socket.on('stroke-start', ({ page, stroke }: { page: number; stroke: Stroke }) => {
@@ -438,6 +454,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     [roomCode]
   );
 
+  const emitRecordingState = useCallback((state: RecordingState) => {
+    setRecordingState(state);
+    socketRef.current?.emit('recording-state', { code: roomCode, state });
+  }, [roomCode]);
+
+  const emitRecordingCommand = useCallback((action: 'pause' | 'resume') => {
+    socketRef.current?.emit('recording-command', { code: roomCode, action, id: Date.now() });
+  }, [roomCode]);
+
   const updateCanvasSettings = useCallback(
     (partial: Partial<CanvasSettings>) => {
       setRoomState((prev) =>
@@ -519,6 +544,8 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     laserPoint,
     viewport,
     remotePresent,
+    recordingState,
+    recordingCommand,
     setTotalPages,
     changePage,
     emitStrokeStart,
@@ -531,6 +558,8 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     redoStroke,
     clearPage,
     emitTogglePresent,
+    emitRecordingState,
+    emitRecordingCommand,
     updateCanvasSettings,
     updateViewport,
     animateViewportTo,

@@ -21,6 +21,8 @@ import {
   Maximize2,
   Mic,
   MicOff,
+  Pause,
+  Play,
   Minimize2,
   Minus,
   Plus,
@@ -72,6 +74,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     redoStroke,
     clearPage,
     emitTogglePresent,
+    recordingCommand,
+    emitRecordingState,
     updateCanvasSettings,
     updateViewport,
     animateViewportTo,
@@ -108,12 +112,14 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
   // Lesson screen recorder state
   const [recording, setRecording] = useState(false);
+  const [recordingPaused, setRecordingPaused] = useState(false);
   const [startingRecording, setStartingRecording] = useState(false);
   const [micEnabled, setMicEnabled] = useState(true);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordingStreamsRef = useRef<MediaStream[]>([]);
+  const recordingCropRef = useRef<HTMLDivElement>(null);
 
   // Classroom timer & inline title editing
   const [timerSeconds, setTimerSeconds] = useState(0);
@@ -161,15 +167,25 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     };
   }, [code, roomState?.hasFile, roomState?.fileVersion, pdf, setTotalPages]);
 
-  // Recording timer
+  // Recording timer: frozen while paused, so it shows saved lesson time.
   useEffect(() => {
     if (!recording) {
       setRecordSeconds(0);
+      setRecordingPaused(false);
       return;
     }
+    if (recordingPaused) return;
     const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
     return () => window.clearInterval(id);
-  }, [recording]);
+  }, [recording, recordingPaused]);
+
+  // Keep the phone controller in sync with the laptop recorder.
+  useEffect(() => {
+    emitRecordingState({
+      status: recording ? (recordingPaused ? 'paused' : 'recording') : 'idle',
+      seconds: recording ? recordSeconds : 0,
+    });
+  }, [recording, recordingPaused, recordSeconds, emitRecordingState]);
 
   // Classroom stopwatch / timer
   useEffect(() => {
@@ -487,6 +503,30 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     return 'Recording could not start. Refresh the page and click Record again.';
   };
 
+  const setRecordingPause = useCallback((pause: boolean) => {
+    const recorder = mediaRecorderRef.current;
+    if (!recorder || recorder.state === 'inactive') return;
+    try {
+      if (pause && recorder.state === 'recording') {
+        recorder.pause();
+        setRecordingPaused(true);
+        toast.success('Recording Paused', 'Take your time. Press Play to continue the same recording.');
+      } else if (!pause && recorder.state === 'paused') {
+        recorder.resume();
+        setRecordingPaused(false);
+        toast.success('Recording Resumed', 'Continuing the same recording file.');
+      }
+    } catch {
+      toast.error('Pause Not Available', 'This browser could not pause recording. Keep recording or press Stop to save the file.');
+    }
+  }, [toast]);
+
+  // Phone fullscreen Pause/Play controls the laptop recorder.
+  useEffect(() => {
+    if (!recordingCommand) return;
+    setRecordingPause(recordingCommand.action === 'pause');
+  }, [recordingCommand, setRecordingPause]);
+
   const toggleRecording = async () => {
     if (recording && mediaRecorderRef.current) {
       if (mediaRecorderRef.current.state !== 'inactive') {
@@ -536,12 +576,47 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       // 2) Screen/tab. Display audio is intentionally off: the teacher's
       //    microphone is the audio track saved with the lesson.
       try {
+        // Prefer this tab, then crop to the slide/canvas element below.
+        // That keeps every Teach Board control out of the saved video.
         displayStream = await navigator.mediaDevices.getDisplayMedia({
           video: { frameRate: 30 },
           audio: false,
-        });
+          preferCurrentTab: true,
+          selfBrowserSurface: 'include',
+          surfaceSwitching: 'exclude',
+        } as DisplayMediaStreamOptions);
       } catch (err) {
         toast.error('Screen Not Shared', recordingErrorMessage(err, 'screen'));
+        return;
+      }
+
+      // Region Capture: record ONLY the slide/canvas area. Pause/Play,
+      // toolbar, Present pill, phone panel and browser UI are outside the
+      // crop, so they never appear in the final file. If the teacher chose
+      // a window/screen instead of this tab, cropTo fails and we stop with
+      // a clear instruction instead of saving controls into the lesson.
+      const cropElement = recordingCropRef.current;
+      const videoTrack = displayStream.getVideoTracks()[0] as MediaStreamTrack & {
+        cropTo?: (target: unknown) => Promise<void>;
+      };
+      const CropTargetCtor = (window as unknown as {
+        CropTarget?: { fromElement: (el: Element) => Promise<unknown> };
+      }).CropTarget;
+      if (!cropElement || !CropTargetCtor || typeof videoTrack.cropTo !== 'function') {
+        toast.error(
+          'Use Chrome or Edge',
+          'Slide-only recording needs the latest Chrome or Edge. Open Teach Board there, click Record, and choose This Tab.'
+        );
+        return;
+      }
+      try {
+        const cropTarget = await CropTargetCtor.fromElement(cropElement);
+        await videoTrack.cropTo(cropTarget);
+      } catch {
+        toast.error(
+          'Choose This Tab',
+          'Recording was not started because controls would appear in the video. Click Record again and choose This Tab / Teach Board tab, then Share.'
+        );
         return;
       }
 
@@ -585,6 +660,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       recorder.onstop = () => {
         stopRecordingTracks();
         setRecording(false);
+        setRecordingPaused(false);
         mediaRecorderRef.current = null;
         if (recordedChunksRef.current.length === 0) {
           toast.error('No Recording Saved', 'No video was captured. Click Record and share the Teach Board tab/window.');
@@ -615,10 +691,11 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
       mediaRecorderRef.current = recorder;
       recorder.start(1000);
+      setRecordingPaused(false);
       setRecording(true);
       toast.success(
         'Recording Started',
-        micEnabled ? 'Screen + microphone are recording.' : 'Screen is recording. Microphone is off.'
+        micEnabled ? 'Slide + microphone are recording. Controls will not appear in the video.' : 'Slide is recording. Controls will not appear in the video. Microphone is off.'
       );
     } catch (err) {
       console.error('Recording failed:', err);
@@ -889,12 +966,30 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               {micEnabled ? 'Mic On' : 'Mic Off'}
             </button>
 
+            {recording && (
+              <button
+                onClick={() => setRecordingPause(!recordingPaused)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                  recordingPaused
+                    ? 'border-emerald-300 bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                }`}
+                title={recordingPaused ? 'Resume the same recording' : 'Pause recording without ending the file'}
+                aria-label={recordingPaused ? 'Resume recording' : 'Pause recording'}
+              >
+                {recordingPaused ? <Play className="h-3.5 w-3.5 fill-current" /> : <Pause className="h-3.5 w-3.5 fill-current" />}
+                {recordingPaused ? 'Play' : 'Pause'}
+              </button>
+            )}
+
             <button
               onClick={toggleRecording}
               disabled={startingRecording}
               className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:cursor-wait disabled:opacity-60 ${
                 recording
-                  ? 'border-red-300 bg-red-600 text-white animate-pulse'
+                  ? recordingPaused
+                    ? 'border-amber-300 bg-amber-500 text-white'
+                    : 'border-red-300 bg-red-600 text-white animate-pulse'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
               title={micEnabled ? 'Record lesson screen + your voice' : 'Record lesson screen only (mic off)'}
@@ -902,7 +997,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               {recording ? (
                 <>
                   <Square className="h-3 w-3 fill-current" />
-                  Stop {formatDuration(recordSeconds)}
+                  {recordingPaused ? 'Paused' : 'Stop'} {formatDuration(recordSeconds)}
                 </>
               ) : (
                 <>
@@ -1068,7 +1163,9 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                 </button>
               </div>
             </div>
-          ) : layoutMode === 'continuous' && pdf ? (
+          ) : (
+            <div ref={recordingCropRef} className={`relative min-h-0 w-full flex-1 overflow-hidden ${recording ? "recording-crop" : ""}`}>
+              {layoutMode === 'continuous' && pdf ? (
             <ContinuousCanvas
               pdf={pdf}
               totalPages={totalPages}
@@ -1096,6 +1193,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               allowPanOnDrag={panMode}
               onViewportChange={updateViewport}
             />
+              )}
+            </div>
           )}
 
           {/* Non-overlapping Bottom Controls Bar */}
@@ -1226,6 +1325,32 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   </button>
                 </div>
               )}
+            </div>
+          )}
+
+          {recording && presentMode && (
+            <div className="fixed top-4 right-4 z-40 flex h-11 items-center gap-2 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md" role="status" aria-live="polite">
+              <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${recordingPaused ? 'bg-amber-400' : 'bg-red-500 animate-pulse'}`} />
+              <span className="text-xs font-bold whitespace-nowrap">
+                {recordingPaused ? 'Paused' : 'Recording'} <span className="font-mono-code tabular-nums">{formatDuration(recordSeconds)}</span>
+              </span>
+              <button
+                onClick={() => setRecordingPause(!recordingPaused)}
+                className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-bold text-white transition ${recordingPaused ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-amber-500 hover:bg-amber-400'}`}
+                aria-label={recordingPaused ? 'Resume recording' : 'Pause recording'}
+                title={recordingPaused ? 'Resume the same recording' : 'Pause recording'}
+              >
+                {recordingPaused ? <Play className="h-4 w-4 fill-current" /> : <Pause className="h-4 w-4 fill-current" />}
+                {recordingPaused ? 'Play' : 'Pause'}
+              </button>
+              <button
+                onClick={toggleRecording}
+                className="inline-flex h-9 cursor-pointer items-center gap-1 rounded-full bg-white/10 px-3 text-xs font-bold text-white transition hover:bg-red-600"
+                aria-label="Stop and save recording"
+                title="Stop and save recording"
+              >
+                <Square className="h-3.5 w-3.5 fill-current" /> Stop
+              </button>
             </div>
           )}
 

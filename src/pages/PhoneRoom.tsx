@@ -17,6 +17,8 @@ import {
   Library,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
   Pen,
   Redo2,
   RotateCcw,
@@ -104,6 +106,8 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     redoStroke,
     clearPage,
     emitTogglePresent,
+    recordingState,
+    emitRecordingCommand,
     updateCanvasSettings,
     updateViewport,
     animateViewportTo,
@@ -376,6 +380,32 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             </button>
           </div>
       </header>
+
+      {recordingState.status !== 'idle' && (
+        <div className="pointer-events-none fixed top-[60px] right-2 z-40 flex justify-end">
+          <div className="pointer-events-auto flex h-11 items-center gap-2 rounded-full bg-slate-900/94 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md" role="status" aria-live="polite">
+            <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${recordingState.status === 'paused' ? 'bg-amber-400' : 'bg-red-500 animate-pulse'}`} />
+            <span className="text-xs font-bold whitespace-nowrap">
+              {recordingState.status === 'paused' ? 'Paused' : 'Recording'}{' '}
+              <span className="font-mono-code tabular-nums">
+                {String(Math.floor(recordingState.seconds / 60)).padStart(2, '0')}:{String(recordingState.seconds % 60).padStart(2, '0')}
+              </span>
+            </span>
+            <button
+              onClick={() => {
+                hapticTap();
+                emitRecordingCommand(recordingState.status === 'paused' ? 'resume' : 'pause');
+              }}
+              className={`inline-flex h-9 min-w-[76px] cursor-pointer items-center justify-center gap-1.5 rounded-full px-3 text-xs font-bold text-white transition active:scale-95 ${recordingState.status === 'paused' ? 'bg-emerald-600 active:bg-emerald-500' : 'bg-amber-500 active:bg-amber-400'}`}
+              aria-label={recordingState.status === 'paused' ? 'Resume recording' : 'Pause recording'}
+              title={recordingState.status === 'paused' ? 'Resume the same recording' : 'Pause recording'}
+            >
+              {recordingState.status === 'paused' ? <Play className="h-4 w-4 fill-current" /> : <Pause className="h-4 w-4 fill-current" />}
+              {recordingState.status === 'paused' ? 'Play' : 'Pause'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Full-Screen Slide Drawing Area */}
       <main

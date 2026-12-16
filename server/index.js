@@ -329,7 +329,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.7.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.8.0', activeRooms: rooms.size });
 });
 
 // Network info for local Wi-Fi QR codes
@@ -941,6 +941,20 @@ io.on('connection', (socket) => {
     const room = await getRoom(code);
     if (!room) return;
     io.to(room.code).emit('present-toggled', { present: Boolean(present) });
+  });
+
+  socket.on('recording-state', async ({ code, state }) => {
+    const room = await getRoom(code);
+    if (!room || !state || !['idle', 'recording', 'paused'].includes(state.status)) return;
+    socket.to(room.code).emit('recording-state', {
+      state: { status: state.status, seconds: Math.max(0, Number(state.seconds) || 0) },
+    });
+  });
+
+  socket.on('recording-command', async ({ code, action, id }) => {
+    const room = await getRoom(code);
+    if (!room || !['pause', 'resume'].includes(action)) return;
+    socket.to(room.code).emit('recording-command', { action, id: Number(id) || Date.now() });
   });
 
   socket.on('laser-move', async ({ code, page, point }) => {
