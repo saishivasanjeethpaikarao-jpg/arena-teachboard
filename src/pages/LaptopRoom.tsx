@@ -767,6 +767,22 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         // cannot enter the file. (RestrictionTarget produced audio-only
         // files on the teacher's PC, so it is no longer used.)
         const cropElement = recordingCropRef.current;
+        // startingRecording flipped the current slide to recording
+        // resolution; give that one raster a bounded moment to land so the
+        // video starts sharp. Normal teaching stays at display resolution.
+        // Timeout proceeds anyway — recording must never hang on this.
+        if (cropElement) {
+          const want = RECORDING_QUALITY_PRESETS[recordQuality].width;
+          const deadline = Date.now() + (want > 1920 ? 4000 : 2000);
+          while (Date.now() < deadline) {
+            const widest = Math.max(
+              0,
+              ...Array.from(cropElement.querySelectorAll('canvas')).map((c) => c.width)
+            );
+            if (widest >= want * 0.95) break;
+            await new Promise((r) => setTimeout(r, 100));
+          }
+        }
         const capture = cropElement ? createSlideCaptureStream(cropElement, recordQuality) : null;
         if (!capture) {
           toast.error('Slide Not Visible', 'The slide area is too small or hidden. Make the lesson visible, then press Record again.');
@@ -1554,7 +1570,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               onSelectPage={(p) => changePage(p)}
               onDeletePage={!presentMode ? handleDeleteSlide : undefined}
               onViewportChange={updateViewport}
-              renderMinWidth={RECORDING_QUALITY_PRESETS[recordQuality].width}
+              renderMinWidth={(recording || startingRecording) && recordSource === 'tab' ? RECORDING_QUALITY_PRESETS[recordQuality].width : undefined}
             />
           ) : (
             <SlideCanvas
@@ -1568,7 +1584,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               interactive={false}
               allowPanOnDrag={panMode}
               onViewportChange={updateViewport}
-              renderMinWidth={RECORDING_QUALITY_PRESETS[recordQuality].width}
+              renderMinWidth={(recording || startingRecording) && recordSource === 'tab' ? RECORDING_QUALITY_PRESETS[recordQuality].width : undefined}
             />
               )}
             </div>

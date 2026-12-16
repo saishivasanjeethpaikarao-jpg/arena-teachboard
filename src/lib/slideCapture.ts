@@ -39,9 +39,21 @@ export function createSlideCaptureStream(container: HTMLElement, quality: Record
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
+  ctx.imageSmoothingQuality = width > 1920 ? 'medium' : 'high';
 
+  // Cache the layer list: querySelectorAll over a continuous deck (every
+  // slide in the DOM) 30x/second was pure overhead. Refresh only when a
+  // cached layer leaves the DOM or periodically for newly mounted slides.
+  let layers: HTMLCanvasElement[] = Array.from(container.querySelectorAll('canvas'));
+  let frameCount = 0;
   const drawFrame = () => {
+    frameCount += 1;
+    if (
+      frameCount % 30 === 0 ||
+      layers.some((layer) => !layer.isConnected)
+    ) {
+      layers = Array.from(container.querySelectorAll('canvas'));
+    }
     const box = container.getBoundingClientRect();
     if (box.width < 10 || box.height < 10) return;
     // Letterbox the current slide area into the fixed output size.
@@ -55,7 +67,7 @@ export function createSlideCaptureStream(container: HTMLElement, quality: Record
     ctx.beginPath();
     ctx.rect(offsetX, offsetY, box.width * fit, box.height * fit);
     ctx.clip();
-    container.querySelectorAll('canvas').forEach((layer) => {
+    layers.forEach((layer) => {
       if (!layer.width || !layer.height) return;
       const r = layer.getBoundingClientRect();
       if (r.width < 1 || r.height < 1) return;
@@ -76,10 +88,18 @@ export function createSlideCaptureStream(container: HTMLElement, quality: Record
   };
 
   drawFrame();
-  const timer = window.setInterval(drawFrame, 1000 / 30);
+  let raf = 0;
+  let lastDraw = 0;
+  const loop = (now: number) => {
+    raf = requestAnimationFrame(loop);
+    if (now - lastDraw < 1000 / 30) return;
+    lastDraw = now;
+    drawFrame();
+  };
+  raf = requestAnimationFrame(loop);
   const stream = canvas.captureStream(30);
   return {
     stream,
-    stop: () => window.clearInterval(timer),
+    stop: () => cancelAnimationFrame(raf),
   };
 }

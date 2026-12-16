@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Lock } from 'lucide-react';
 import type { PDFDocProxy } from '../lib/pdfRenderer';
 import {
+  drawStroke,
   prefetchPdfPage,
   renderPdfPageToCanvas,
   renderStrokesToCanvas,
@@ -261,6 +262,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         renderTaskRef.current = null;
       }
 
+      // Display floor only; recording resolution (renderMinWidth) is passed
+      // solely while recording the current slide, so normal teaching never
+      // pays for 2K/4K rasters on every visible slide.
       const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
       await renderPdfPageToCanvas(
         pdf,
@@ -270,7 +274,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
         (task) => {
           renderTaskRef.current = task;
         },
-        Math.max(isMobile ? 1400 : 1800, renderMinWidth ?? 0),
+        Math.max(isMobile ? 1200 : 1400, renderMinWidth ?? 0),
         renderZoom
       );
 
@@ -285,8 +289,11 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       );
 
       if (drawCanvasRef.current) {
-        const dpr = Math.min((window.devicePixelRatio || 1) * 1.5, 3);
-        const targetW = Math.max(Math.round(fitStageW * dpr), Math.min(renderMinWidth ?? 0, 3840));
+        // Annotation layer at display size (capped); only the recording
+        // slide grows to recording width, and only while recording.
+        const dpr = Math.min((window.devicePixelRatio || 1) * 1.25, 2);
+        const displayW = Math.min(2048, Math.round(fitStageW * dpr));
+        const targetW = Math.max(displayW, Math.min(renderMinWidth ?? 0, 3840));
         const targetH = Math.round(targetW * (fitStageH / Math.max(1, fitStageW)));
         // Resizing a canvas clears it; only do it when the size truly
         // changed so settled-zoom re-rasters don't blank the strokes.
@@ -314,13 +321,30 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     };
   }, [pdf, pageNumber, containerSize, docScale, isFullSlide, settledZoom, renderMinWidth]);
 
+  const redrawRafRef = useRef<number | null>(null);
+  const latestStrokesRef = useRef({ strokes, remoteActiveStrokes });
+  latestStrokesRef.current = { strokes, remoteActiveStrokes };
   useEffect(() => {
     if (!drawCanvasRef.current || stageSize.width === 0) return;
-    const activeList = activeStrokeRef.current
-      ? [...remoteActiveStrokes, activeStrokeRef.current]
-      : remoteActiveStrokes;
-    renderStrokesToCanvas(drawCanvasRef.current, strokes, activeList);
+    // Remote stroke batches arrive every ~20ms; coalesce full redraws to
+    // one per animation frame so a busy board cannot saturate the tab.
+    if (redrawRafRef.current !== null) return;
+    redrawRafRef.current = requestAnimationFrame(() => {
+      redrawRafRef.current = null;
+      if (!drawCanvasRef.current) return;
+      const latest = latestStrokesRef.current;
+      const activeList = activeStrokeRef.current
+        ? [...latest.remoteActiveStrokes, activeStrokeRef.current]
+        : latest.remoteActiveStrokes;
+      renderStrokesToCanvas(drawCanvasRef.current, latest.strokes, activeList);
+    });
   }, [strokes, remoteActiveStrokes, stageSize]);
+  useEffect(
+    () => () => {
+      if (redrawRafRef.current !== null) cancelAnimationFrame(redrawRafRef.current);
+    },
+    []
+  );
 
   const getNormalizedPoint = useCallback((e: React.PointerEvent<HTMLCanvasElement>): Point => {
     const canvas = drawCanvasRef.current;
@@ -489,10 +513,27 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     pts.push(pt);
     pendingPointsRef.current.push(pt);
-    renderStrokesToCanvas(drawCanvasRef.current, strokes, [
-      ...remoteActiveStrokes,
-      activeStrokeRef.current,
-    ]);
+    const active = activeStrokeRef.current;
+    if (active.tool === 'pen' && (active.opacity ?? 1) >= 1 && prev) {
+      // Incremental: paint only the new segment. Redrawing every stroke on
+      // a large canvas per pointermove is what made writing lag/stick.
+      const ctx = drawCanvasRef.current.getContext('2d');
+      if (ctx) {
+        drawStroke(
+          ctx,
+          { ...active, points: [prev, pt] },
+          drawCanvasRef.current.width,
+          drawCanvasRef.current.height
+        );
+      }
+    } else {
+      // Eraser/highlighter/translucent pen need a full redraw to composite
+      // correctly (alpha joints would double-darken if painted piecemeal).
+      renderStrokesToCanvas(drawCanvasRef.current, strokes, [
+        ...remoteActiveStrokes,
+        active,
+      ]);
+    }
 
     if (batchTimerRef.current === null) {
       batchTimerRef.current = window.setTimeout(flushPoints, 20);

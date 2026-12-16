@@ -78,7 +78,7 @@ const LazySlideItem: React.FC<LazySlideItemProps> = ({
           setVisible(entries[0].isIntersecting);
         }
       },
-      { rootMargin: isMobile ? '260px 0px' : '550px 0px' }
+      { rootMargin: isMobile ? '200px 0px' : '300px 0px' }
     );
     observer.observe(el);
     return () => observer.disconnect();
@@ -495,7 +495,7 @@ export const ContinuousCanvas: React.FC<ContinuousCanvasProps> = ({
               onLaserMove={onLaserMove}
               onLaserEnd={onLaserEnd}
               onViewportChange={onViewportChange}
-              renderMinWidth={renderMinWidth}
+              renderMinWidth={pageNum === currentPage ? renderMinWidth : undefined}
             />
           );
         })}

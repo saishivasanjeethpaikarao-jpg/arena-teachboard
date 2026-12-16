@@ -10,6 +10,48 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 export type PDFDocProxy = pdfjsLib.PDFDocumentProxy;
 
+// Small LRU of finished page rasters. Flipping back to a slide, toggling
+// recording (display <-> recording resolution), or remounting a lazy slide
+// used to re-raster the PDF from scratch every time — the main source of
+// lag/stutter on modest PCs. Keyed per document so a replaced deck never
+// serves stale pages. Total pixels are capped so 4K rasters cannot eat RAM.
+const rasterCache = new WeakMap<
+  PDFDocProxy,
+  { map: Map<string, HTMLCanvasElement>; pixels: number }
+>();
+const RASTER_CACHE_MAX_PIXELS = 48_000_000; // ~192 MB worst case, typically far less
+
+function cacheGet(pdf: PDFDocProxy, key: string): HTMLCanvasElement | null {
+  const entry = rasterCache.get(pdf);
+  const map = entry?.map;
+  const hit = map?.get(key);
+  if (!map || !hit) return null;
+  // Refresh LRU position.
+  map.delete(key);
+  map.set(key, hit);
+  return hit;
+}
+
+function cachePut(pdf: PDFDocProxy, key: string, canvas: HTMLCanvasElement) {
+  let entry = rasterCache.get(pdf);
+  if (!entry) {
+    entry = { map: new Map(), pixels: 0 };
+    rasterCache.set(pdf, entry);
+  }
+  const { map } = entry;
+  const prev = map.get(key);
+  if (prev) entry.pixels -= prev.width * prev.height;
+  map.set(key, canvas);
+  entry.pixels += canvas.width * canvas.height;
+  // Evict oldest in this document until under the pixel budget.
+  while (entry.pixels > RASTER_CACHE_MAX_PIXELS && map.size > 1) {
+    const oldestKey = map.keys().next().value as string;
+    const oldest = map.get(oldestKey)!;
+    entry.pixels -= oldest.width * oldest.height;
+    map.delete(oldestKey);
+  }
+}
+
 export async function loadPdfDocument(url: string): Promise<PDFDocProxy> {
   const loadingTask = pdfjsLib.getDocument({
     url,
@@ -36,9 +78,15 @@ export async function renderPdfPageToCanvas(
   const page = await pdf.getPage(pageNumber);
   const baseViewport = page.getViewport({ scale: 1 });
   const scale = targetCssWidth / baseViewport.width;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  // Display raster only needs to cover the on-screen size (x1.5 for
+  // retina crispness). Recording resolution arrives via minPixelWidth and
+  // is honoured in full; zoom re-raster is capped so a 250% zoom on a
+  // retina screen cannot demand a 5000px raster and freeze the tab.
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const displayCap = Math.max(2048, minPixelWidth);
   const desiredPixelWidth = Math.min(
-    5120,
+    4096,
+    displayCap,
     Math.max(minPixelWidth, Math.round(targetCssWidth * dpr * extraScale))
   );
   const renderScale = desiredPixelWidth / baseViewport.width;
@@ -47,22 +95,27 @@ export async function renderPdfPageToCanvas(
   const cssWidth = Math.round(baseViewport.width * scale);
   const cssHeight = Math.round(baseViewport.height * scale);
 
-  // Render offscreen first, then swap in one synchronous step. Resizing the
-  // visible canvas before rendering used to blank the page until the new
-  // raster finished — a visible flash after every settled zoom.
-  const offscreen = document.createElement('canvas');
-  offscreen.width = Math.round(viewport.width);
-  offscreen.height = Math.round(viewport.height);
-  const offCtx = offscreen.getContext('2d');
-  if (!offCtx) return { cssWidth, cssHeight };
-  offCtx.imageSmoothingEnabled = true;
-  offCtx.imageSmoothingQuality = 'high';
-  const renderTask = page.render({
-    canvasContext: offCtx,
-    viewport,
-  });
-  onRenderTask?.(renderTask);
-  await renderTask.promise;
+  const cacheKey = `${pageNumber}@${desiredPixelWidth}`;
+  let offscreen = cacheGet(pdf, cacheKey);
+  if (!offscreen) {
+    // Render offscreen first, then swap in one synchronous step. Resizing
+    // the visible canvas before rendering used to blank the page until the
+    // new raster finished — a visible flash after every settled zoom.
+    offscreen = document.createElement('canvas');
+    offscreen.width = Math.round(viewport.width);
+    offscreen.height = Math.round(viewport.height);
+    const offCtx = offscreen.getContext('2d');
+    if (!offCtx) return { cssWidth, cssHeight };
+    offCtx.imageSmoothingEnabled = true;
+    offCtx.imageSmoothingQuality = 'high';
+    const renderTask = page.render({
+      canvasContext: offCtx,
+      viewport,
+    });
+    onRenderTask?.(renderTask);
+    await renderTask.promise;
+    cachePut(pdf, cacheKey, offscreen);
+  }
 
   canvas.width = offscreen.width;
   canvas.height = offscreen.height;
