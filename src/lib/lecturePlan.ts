@@ -35,6 +35,11 @@ const COMMON_SHORT_HINDI = new Set([
   'है', 'हैं', 'था', 'थी', 'थे', 'का', 'की', 'के', 'को', 'से', 'ने', 'पर', 'में', 'मे',
   'और', 'यह', 'वह', 'एक', 'दो', 'भी', 'ही', 'तो', 'ना', 'नहीं', 'क्या', 'कब', 'कहाँ',
   'कौन', 'कैसे', 'क्यों', 'अब', 'जब', 'तब', 'सब', 'हर', 'बाद', 'साथ', 'लिए', 'द्वारा',
+  // Common 2-grapheme words (verbs/adverbs) that legitimately sit next
+  // to each other in clean Hindi: "दिए गए हैं", "फिर क्या हुआ".
+  'दिए', 'गए', 'गया', 'गई', 'हुई', 'हुए', 'हुआ', 'किया', 'रहा', 'रही', 'रहे',
+  'होता', 'होती', 'होते', 'करता', 'करती', 'करते', 'दिया', 'लिया', 'आया', 'आई', 'आए',
+  'फिर', 'पहले', 'यहाँ', 'वहाँ', 'बिना', 'ऊपर', 'नीचे', 'अंदर', 'बाहर', 'नदी',
 ]);
 
 const bareToken = (t: string) => t.replace(/^[^\p{L}\p{N}\u0900-\u097F]+|[^\p{L}\p{N}\u0900-\u097F]+$/gu, '');
@@ -47,6 +52,18 @@ const graphemeCount = (t: string) =>
 const isShortDevFragment = (t: string) => {
   const bare = bareToken(t);
   return DEVANAGARI.test(bare) && graphemeCount(bare) <= 1 && !COMMON_SHORT_HINDI.has(bare);
+};
+
+/**
+ * A 1–2 grapheme Devanagari token that is not a common Hindi word.
+ * Live finding: "उत्तर स विह ता revision test" — स (1), विह (2),
+ * ता (1) slipped through because the old run detector only counted
+ * 1-grapheme tokens and needed a run of 3. A run of >= 2 such short
+ * fragment tokens is extraction garble, not clean Hindi.
+ */
+const isFragmentToken = (t: string) => {
+  const bare = bareToken(t);
+  return DEVANAGARI.test(bare) && graphemeCount(bare) <= 2 && !COMMON_SHORT_HINDI.has(bare);
 };
 
 /**
@@ -64,7 +81,10 @@ export function stripFooterRemnants(s: string): string {
     if (!segment) return '';
 
     // "उत्तर :" followed by fragments (short Devanagari / single Latin
-    // letters) is an answer-key remnant, not a readable answer.
+    // letters) is an answer-key remnant, not a readable answer. A real
+    // answer ("उत्तर : मोहनजोदड़ो", even a short one like "उत्तर : राम")
+    // is preserved: the tail must be >= 2 fragment tokens, or a single
+    // 1-grapheme fragment / single Latin letter.
     const answerMatch = segment.match(/उत्तर\s*:/);
     if (answerMatch && answerMatch.index !== undefined) {
       const tail = segment.slice(answerMatch.index + answerMatch[0].length);
@@ -73,12 +93,29 @@ export function stripFooterRemnants(s: string): string {
         tailTokens.length > 0 &&
         tailTokens.every(
           (t) =>
-            isShortDevFragment(t) ||
+            isFragmentToken(t) ||
             /^[A-Za-z]$/.test(bareToken(t)) ||
             (DEVANAGARI.test(t) && t.includes(',')),
-        );
+        ) &&
+        (tailTokens.length >= 2 || isShortDevFragment(tailTokens[0]) || /^[A-Za-z]$/.test(bareToken(tailTokens[0])));
       if (fragmentaryTail) segment = clean(segment.slice(0, answerMatch.index));
       if (!segment) return '';
+    }
+
+    // "उत्तर" with NO colon followed by a fragment run, then clean
+    // English: "उत्तर स विह ता revision test". Drop the उत्तर label
+    // plus the fragment run, salvage the clean English after it.
+    {
+      const segTokens = segment.split(' ').filter(Boolean);
+      const uttarIdx = segTokens.findIndex((t) => bareToken(t) === 'उत्तर');
+      if (uttarIdx !== -1) {
+        let runEnd = uttarIdx + 1;
+        while (runEnd < segTokens.length && isFragmentToken(segTokens[runEnd])) runEnd += 1;
+        if (runEnd - (uttarIdx + 1) >= 2) {
+          segment = clean([...segTokens.slice(0, uttarIdx), ...segTokens.slice(runEnd)].join(' '));
+          if (!segment) return '';
+        }
+      }
     }
 
     // Page-number footer "… 2 / 27" with a fragmented prefix: drop the
@@ -178,7 +215,13 @@ export function isFragmentedText(s: string): boolean {
     DEVANAGARI.test(t) && graphemes(t) <= 1 && !COMMON_SHORT_HINDI.has(t);
   let shortRun = 0;
   let shortCount = 0;
+  // Run of >= 2 short fragment tokens (1–2 graphemes, not common Hindi
+  // words): "स विह ता" in "उत्तर स विह ता revision test". Clean Hindi
+  // words are longer, and common short words are exempt above.
+  let fragmentRun = 0;
   for (const t of tokens) {
+    fragmentRun = isFragmentToken(t) ? fragmentRun + 1 : 0;
+    if (fragmentRun >= 2) return true;
     if (isShortFragment(t)) {
       shortRun += 1;
       shortCount += 1;
