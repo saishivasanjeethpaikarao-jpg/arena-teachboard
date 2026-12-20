@@ -61,10 +61,10 @@ const asyncHandler = (fn) => (req, res, next) =>
 
 // Lightweight sliding-window API rate limiter (protects server under 1000+ bursts)
 const rateBuckets = new Map();
-function createRateLimiter({ windowMs, maxRequests, keyPrefix, message }) {
+function createRateLimiter({ windowMs, maxRequests, keyPrefix, message, keyFn }) {
   return (req, res, next) => {
     const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    const key = `${keyPrefix}:${ip}`;
+    const key = `${keyPrefix}:${keyFn ? keyFn(req, ip) : ip}`;
     const now = Date.now();
     let bucket = rateBuckets.get(key);
     if (!bucket || now - bucket.windowStart > windowMs) {
@@ -335,8 +335,84 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.15.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.16.0', activeRooms: rooms.size });
 });
+
+// Optional AI lecture plan. The API key lives ONLY in server env
+// (TEACHBOARD_AI_API_KEY, OpenAI-compatible TEACHBOARD_AI_BASE_URL +
+// TEACHBOARD_AI_MODEL). When unset, returns 501 and the client falls
+// back to its honestly-labelled slide-text auto plan. Never expose the
+// key to the browser.
+const lecturePlanLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  maxRequests: 10,
+  keyPrefix: 'lecture-plan',
+  message: 'Lecture plan is being generated too often. Please wait a minute.',
+  // Per signed-in user (attachUser runs before this route), IP fallback.
+  keyFn: (req, ip) => (req.user?.id ? `user:${req.user.id}` : `ip:${ip}`),
+});
+app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) => {
+  if (!req.user) {
+    return res.status(401).json({ error: 'Sign in required' });
+  }
+  const apiKey = process.env.TEACHBOARD_AI_API_KEY;
+  if (!apiKey) {
+    return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
+  }
+  const slides = Array.isArray(req.body?.slides) ? req.body.slides.slice(0, 120) : [];
+  if (slides.length === 0) {
+    return res.status(400).json({ error: 'No slide text supplied' });
+  }
+  const slideText = slides
+    .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 900)}`)
+    .join('\n\n')
+    .slice(0, 60000);
+  const baseUrl = (process.env.TEACHBOARD_AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
+  const model = process.env.TEACHBOARD_AI_MODEL || 'gpt-4o-mini';
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 45000);
+  try {
+    const aiRes = await fetch(`${baseUrl}/chat/completions`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify({
+        model,
+        temperature: 0.3,
+        max_tokens: Math.min(8000, Math.max(500, slides.length * 120)),
+        response_format: { type: 'json_object' },
+        messages: [
+          {
+            role: 'system',
+            content:
+              `You write a teacher lecture cue plan. Return JSON only: {"points":["..."]}. Exactly ${slides.length} points — one short speaking cue per slide, in slide order, in simple Hindi Roman mixed with the slide terms. Each cue is under 300 characters, tells the teacher what to say next and one example or question. Never invent facts not in the slide text.`,
+          },
+          { role: 'user', content: slideText },
+        ],
+      }),
+    });
+    if (!aiRes.ok) {
+      return res.status(502).json({ error: 'AI lecture plan provider failed' });
+    }
+    const data = await aiRes.json();
+    const content = data?.choices?.[0]?.message?.content || '{}';
+    const parsed = JSON.parse(content);
+    const points = Array.isArray(parsed.points)
+      ? parsed.points.map((p) => String(p).replace(/\s+/g, ' ').trim().slice(0, 300))
+      : [];
+    // One cue per slide is the contract; a wrong count or empty cue
+    // would desync the cue from the slide, so reject and let the
+    // client fall back to its slide-text plan.
+    if (points.length !== slides.length || points.some((point) => !point)) {
+      return res.status(502).json({ error: 'AI lecture plan did not match the slide count' });
+    }
+    return res.json({ points, source: 'ai' });
+  } catch {
+    return res.status(502).json({ error: 'AI lecture plan could not be generated' });
+  } finally {
+    clearTimeout(timeout);
+  }
+}));
 
 // Network info for local Wi-Fi QR codes
 app.get('/api/network-info', (_req, res) => {

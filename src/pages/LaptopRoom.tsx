@@ -45,6 +45,7 @@ import { CanvasSettingsModal } from '../components/CanvasSettingsModal';
 import { ContinuousCanvas } from '../components/ContinuousCanvas';
 import { DraggableShowToolsButton } from '../components/DraggableShowToolsButton';
 import { SlideCanvas } from '../components/SlideCanvas';
+import { LectureCuePanel } from '../components/LectureCuePanel';
 import {
   exportAnnotatedPdf,
   loadPdfDocument,
@@ -102,6 +103,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const layoutMode = canvasSettings.layoutMode || 'continuous';
 
   const [pdf, setPdf] = useState<PDFDocProxy | null>(null);
+  // Which room fileVersion `pdf` was loaded from. On replace-file the old
+  // pdf stays on screen briefly, but consumers that must match the file
+  // (Lecture Cue plan generation) only get it once versions line up.
+  const [loadedPdfVersion, setLoadedPdfVersion] = useState(0);
   const [uploading, setUploading] = useState(false);
   const [addingBlank, setAddingBlank] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
@@ -184,6 +189,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
       .then((loadedPdf) => {
         if (cancelled) return;
         loadedFileVersionRef.current = roomState.fileVersion;
+        setLoadedPdfVersion(roomState.fileVersion);
         setPdf(loadedPdf);
         setTotalPages(loadedPdf.numPages);
       })
@@ -1939,6 +1945,25 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
           )}
         </AnimatePresence>
       </div>
+      {/* Teacher-only lecture cue. Rendered OUTSIDE recordingCropRef on
+          purpose: slide-only recording composites only canvases inside
+          that container, so this DOM panel stays out of the video. */}
+      <LectureCuePanel
+        code={code}
+        pdf={
+          roomState?.hasFile && loadedPdfVersion === roomState.fileVersion ? pdf : null
+        }
+        fileKey={
+          roomState?.hasFile && loadedPdfVersion === roomState.fileVersion
+            ? `${roomState.fileVersion}:${roomState.fileName || ''}`
+            : ''
+        }
+        fileName={roomState?.fileName || null}
+        currentPage={currentPage}
+        presentMode={presentMode}
+        presentControlsHidden={presentControlsHidden}
+        recordSource={recordSource}
+      />
       <CanvasSettingsModal
         open={showSettings}
         settings={canvasSettings}
