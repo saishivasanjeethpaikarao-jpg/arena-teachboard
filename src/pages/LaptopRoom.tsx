@@ -379,12 +379,27 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      const target = e.target as HTMLElement | null;
+      // Never steal keys while typing or choosing from a dropdown.
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
         return;
       }
-      if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+      // Arrows/Page keys change slide even when a button has focus
+      // (e.g. after clicking Next-slide). Space stays careful: on a
+      // focused button it must activate that button, so Space only
+      // advances the slide in Present mode or with body focus.
+      if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'ArrowLeft' || e.key === 'PageUp')) {
+        e.preventDefault();
         handlePrevPage();
-      } else if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+      } else if (!e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'ArrowRight' || e.key === 'PageDown')) {
+        e.preventDefault();
+        handleNextPage();
+      } else if (e.key === ' ') {
         if (presentMode || document.activeElement === document.body) {
           e.preventDefault();
           handleNextPage();

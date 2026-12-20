@@ -16,6 +16,7 @@ import {
   LECTURE_PLAN_MAX_SLIDES,
   parsePlanText,
   requestAiLecturePlan,
+  sanitizeCueText,
 } from '../lib/lecturePlan';
 
 type PlanSource = 'ai' | 'auto' | 'manual' | 'none';
@@ -59,7 +60,10 @@ function loadStored(code: string): StoredCue {
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StoredCue>;
     return {
-      points: Array.isArray(parsed.points) ? parsed.points.filter((p) => typeof p === 'string') : [],
+      // Strip any box/garble characters saved by an older build.
+      points: Array.isArray(parsed.points)
+        ? parsed.points.filter((p) => typeof p === 'string').map(sanitizeCueText).filter(Boolean)
+        : [],
       index: typeof parsed.index === 'number' ? parsed.index : 0,
       open: Boolean(parsed.open),
       source: parsed.source === 'ai' || parsed.source === 'auto' || parsed.source === 'manual' ? parsed.source : 'none',
@@ -207,9 +211,11 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pdf, fileKey, retryNonce, confirmedReplaceKey]);
 
-  // Keep the cue in step with the slide for auto/AI plans.
+  // Keep the cue in step with the slide whenever followSlide is on,
+  // including manual/edited plans and right after load/refresh/save
+  // (points.length/source/currentPage changes re-run this sync).
   useEffect(() => {
-    if (!followSlide || (source !== 'ai' && source !== 'auto') || points.length === 0) return;
+    if (!followSlide || points.length === 0) return;
     goTo(currentPage - 1);
   }, [currentPage, followSlide, source, points.length, goTo]);
 
@@ -222,7 +228,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   const presentHidden = presentMode && presentControlsHidden;
   useEffect(() => {
     if (!open || editing || points.length === 0 || presentHidden) return;
-    if (followSlide && (source === 'ai' || source === 'auto')) return;
+    if (followSlide) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
       const target = e.target as HTMLElement | null;
@@ -267,7 +273,10 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     setState((s) => ({
       ...s,
       points: parsed,
-      index: 0,
+      // Stay on the current slide's cue after editing, not point 1.
+      index: s.followSlide
+        ? Math.min(Math.max(currentPage - 1, 0), Math.max(parsed.length - 1, 0))
+        : Math.min(s.index, Math.max(parsed.length - 1, 0)),
       source: parsed.length ? 'manual' : 'none',
       fileKey: fileKey || s.fileKey,
       clearedForFileKey: parsed.length ? undefined : fileKey || s.clearedForFileKey,
@@ -320,7 +329,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       className={`fixed right-3 z-40 flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
         presentMode
           ? 'top-16 bottom-20 bg-slate-900/95 text-white ring-white/20 backdrop-blur-md'
-          : 'top-[76px] bottom-[76px] bg-white text-slate-900 ring-slate-200'
+          : 'top-[148px] bottom-[76px] bg-white text-slate-900 ring-slate-200'
       }`}
     >
       <div className="flex items-start gap-2 px-4 pt-4 pb-2">
@@ -550,7 +559,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             >
               <Pencil className="h-4 w-4" /> Plan Edit
             </button>
-            {(source === 'ai' || source === 'auto') && (
+            {(
               <label className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>
                 <input
                   type="checkbox"
@@ -591,7 +600,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             )}
           </div>
           <p className={`mt-2 text-[11px] leading-snug ${presentMode ? 'text-white/55' : 'text-slate-400'}`}>
-            {followSlide && (source === 'ai' || source === 'auto')
+            {followSlide
               ? 'Arrow / Space se slide badlegi, plan apne aap slide ke saath chalega.'
               : 'Panel par click karke Arrow / Space dabaiye to point badlega. Panel ke bahar ye keys slide badalti hain.'}
           </p>
