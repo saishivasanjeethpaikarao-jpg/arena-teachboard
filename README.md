@@ -53,7 +53,7 @@ Once DNS propagates, `https://teach.arenaai.in` will serve the app globally acro
 
 ## Changelog
 
-### v2.16.2 — Lecture Cue Mode
+### v2.16.3 — Lecture Cue Mode
 - Teacher-only Lecture Plan panel in the laptop room (also usable in Present mode): opening a PPT/PDF auto-generates a per-slide speaking plan and shows current point big with next 2 points, big Back/Next, progress, edit/paste, clear, hide/show. Plan persists per room in localStorage and follows the slide (Arrow/Space change the slide while follow is on; cue keys work only with the panel focused otherwise). Present-mode Hide hides the panel and pill completely. A manual plan is never overwritten without asking; plans cover the first 120 slides and the panel says so for larger decks.
 - AI route: optional server endpoint `POST /api/lecture-plan` using `TEACHBOARD_AI_API_KEY` (+ optional `TEACHBOARD_AI_BASE_URL`, `TEACHBOARD_AI_MODEL`) from server env only. If no key is configured, the panel uses a deterministic slide-text auto plan and labels it honestly as not AI.
 - Recording: the cue panel is DOM outside the slide capture container, so "This Tab (slide only)" recording cannot include it. Window/Entire Screen recording shows an in-panel warning that the plan would be visible.

@@ -39,6 +39,89 @@ const COMMON_SHORT_HINDI = new Set([
 
 const bareToken = (t: string) => t.replace(/^[^\p{L}\p{N}\u0900-\u097F]+|[^\p{L}\p{N}\u0900-\u097F]+$/gu, '');
 
+const graphemeCount = (t: string) =>
+  typeof Intl !== 'undefined' && 'Segmenter' in Intl
+    ? [...new Intl.Segmenter('hi', { granularity: 'grapheme' }).segment(t)].length
+    : [...t].length;
+
+const isShortDevFragment = (t: string) => {
+  const bare = bareToken(t);
+  return DEVANAGARI.test(bare) && graphemeCount(bare) <= 1 && !COMMON_SHORT_HINDI.has(bare);
+};
+
+/**
+ * Page-footer / answer-key extraction remnants (live v2.16.2 finding):
+ * "पा, जा 2 / 27 | Avantiputra7", "पा, जा 3 / 27 | उत्तर : म W डा".
+ * Each fragment alone is too short to trip the run detectors, so strip
+ * the footer chunk, a fragmentary "उत्तर :" tail, short Devanagari
+ * tokens carrying a comma, and isolated single Latin letters mixed
+ * with Devanagari fragments. Clean proper Hindi (normal words, normal
+ * commas, a real answer after "उत्तर :") is preserved.
+ */
+export function stripFooterRemnants(s: string): string {
+  const segments = stripBoxes(s).split('|').map((rawSegment) => {
+    let segment = clean(rawSegment);
+    if (!segment) return '';
+
+    // "उत्तर :" followed by fragments (short Devanagari / single Latin
+    // letters) is an answer-key remnant, not a readable answer.
+    const answerMatch = segment.match(/उत्तर\s*:/);
+    if (answerMatch && answerMatch.index !== undefined) {
+      const tail = segment.slice(answerMatch.index + answerMatch[0].length);
+      const tailTokens = tail.split(' ').filter(Boolean);
+      const fragmentaryTail =
+        tailTokens.length > 0 &&
+        tailTokens.every(
+          (t) =>
+            isShortDevFragment(t) ||
+            /^[A-Za-z]$/.test(bareToken(t)) ||
+            (DEVANAGARI.test(t) && t.includes(',')),
+        );
+      if (fragmentaryTail) segment = clean(segment.slice(0, answerMatch.index));
+      if (!segment) return '';
+    }
+
+    // Page-number footer "… 2 / 27" with a fragmented prefix: drop the
+    // fragmented tokens immediately before the numbers plus the numbers,
+    // keeping any clean text before them (e.g. HISTORY).
+    const footerMatch = segment.match(/\d+\s*\/\s*\d+/);
+    if (footerMatch && footerMatch.index !== undefined) {
+      const before = segment.slice(0, footerMatch.index);
+      const after = segment.slice(footerMatch.index + footerMatch[0].length);
+      const beforeTokens = before.split(' ').filter(Boolean);
+      let dropFrom = beforeTokens.length;
+      while (dropFrom > 0) {
+        const t = beforeTokens[dropFrom - 1];
+        if (isShortDevFragment(t) || (DEVANAGARI.test(t) && t.includes(',')) || /^[A-Za-z]$/.test(bareToken(t))) {
+          dropFrom -= 1;
+        } else break;
+      }
+      const fragmentedPrefix = dropFrom < beforeTokens.length;
+      if (fragmentedPrefix) {
+        segment = clean([...beforeTokens.slice(0, dropFrom), after].join(' '));
+        if (!segment) return '';
+      }
+    }
+
+    // Drop short Devanagari tokens carrying a comma ("पा,") anywhere,
+    // and isolated single Latin letters when Devanagari fragments are
+    // present in the same segment ("म W डा").
+    const tokens = segment.split(' ').filter(Boolean);
+    const hasDevFragment = tokens.some((t) => isShortDevFragment(t));
+    segment = clean(
+      tokens
+        .filter((t) => !(DEVANAGARI.test(t) && t.includes(',') && isShortDevFragment(t)))
+        .filter((t) => !(hasDevFragment && /^[A-Za-z]$/.test(bareToken(t))))
+        .join(' '),
+    );
+
+    // Glued footnote digit on a long English word: Avantiputra7 → Avantiputra.
+    segment = segment.replace(/\b([A-Za-z]{6,})\d\b/g, '$1');
+    return segment;
+  });
+  return segments.filter(Boolean).join(' | ');
+}
+
 /** True when Devanagari (or any script) is spaced/fragmented extraction. */
 export function isFragmentedText(s: string): boolean {
   const tokens = stripBoxes(s).split(' ').map(bareToken).filter(Boolean);
@@ -53,6 +136,28 @@ export function isFragmentedText(s: string): boolean {
 
   const devTokens = tokens.filter((t) => DEVANAGARI.test(t));
   if (devTokens.length === 0) return false;
+
+  // Footer remnants: short Devanagari token carrying a comma ("पा,"),
+  // a page-number footer with fragmented prefix ("पा, जा 2 / 27"), an
+  // isolated single Latin letter mixed with Devanagari fragments
+  // ("म W डा"), or "उत्तर :" followed only by fragments.
+  const rawTokens = stripBoxes(s).split(' ').filter(Boolean);
+  if (rawTokens.some((t) => DEVANAGARI.test(t) && t.includes(',') && isShortDevFragment(t))) return true;
+  if (/\d+\s*\/\s*\d+/.test(s) && rawTokens.some((t) => isShortDevFragment(t))) return true;
+  if (
+    rawTokens.some((t) => /^[A-Za-z]$/.test(bareToken(t))) &&
+    rawTokens.some((t) => isShortDevFragment(t))
+  ) return true;
+  const answerMatch = s.match(/उत्तर\s*:(.*)$/);
+  if (answerMatch) {
+    const tailTokens = answerMatch[1].split(/[\s|]+/).filter(Boolean);
+    if (
+      tailTokens.length > 0 &&
+      tailTokens.every(
+        (t) => isShortDevFragment(t) || /^[A-Za-z]$/.test(bareToken(t)) || (DEVANAGARI.test(t) && t.includes(',')),
+      )
+    ) return true;
+  }
 
   const signOnly = devTokens.filter((t) => SIGN_ONLY.test(t)).length;
   const matraStart = devTokens.filter((t) => MATRA_START.test(t)).length;
@@ -101,7 +206,8 @@ export function salvageCleanPhrases(s: string): string[] {
 }
 
 export function sanitizeCueText(s: string): string {
-  const stripped = stripBoxes(s);
+  const stripped = stripFooterRemnants(s);
+  if (!stripped) return '';
   // Fragmented extraction: keep only clean English/number phrases.
   if (isFragmentedText(stripped)) return salvageCleanPhrases(stripped).join(' | ');
   return stripped;
@@ -109,7 +215,7 @@ export function sanitizeCueText(s: string): string {
 
 /** True when extracted text is box/fragment garble and cannot be trusted. */
 export function isGarbledText(s: string): boolean {
-  const text = clean(s);
+  const text = stripFooterRemnants(s);
   if (!text) return true;
   if (isFragmentedText(text)) return true;
   const boxes = (text.match(BOX_CHARS) || []).length;
@@ -123,10 +229,12 @@ export function isGarbledText(s: string): boolean {
 export function readableLines(lines: string[]): string[] {
   const out: string[] = [];
   for (const line of lines) {
-    if (!isGarbledText(line)) {
-      out.push(sanitizeCueText(line));
+    const cleaned = stripFooterRemnants(line);
+    if (!cleaned) continue;
+    if (!isGarbledText(cleaned)) {
+      out.push(sanitizeCueText(cleaned));
     } else {
-      out.push(...salvageCleanPhrases(line));
+      out.push(...salvageCleanPhrases(cleaned));
     }
   }
   return [...new Set(out.filter(Boolean))];
