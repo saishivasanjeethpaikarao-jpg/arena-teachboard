@@ -16,34 +16,120 @@ const clean = (s: string) => s.replace(/\s+/g, ' ').trim();
  */
 const BOX_CHARS = /[�□■▯▢▣▤▥▦▧▨▩▪▫⬛⬜☐☑\uE000-\uF8FF\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
 
-export function sanitizeCueText(s: string): string {
-  return clean(s.replace(BOX_CHARS, ' '));
+const stripBoxes = (s: string) => clean(s.replace(BOX_CHARS, ' '));
+
+/**
+ * Fragmented Devanagari extraction (live v2.16.1 finding): boxes are
+ * gone, but some Hindi lines extract as spaced single akshars, orphan
+ * matras/signs, or broken syllables — e.g. "भ ा र त का इ ति हा स",
+ * "प्रा ची न भा र त", "इतिहास मे ं". Sir must never see that. Clean
+ * proper Hindi (normal words, normal spaces) must be preserved, so
+ * common short Hindi words are exempt from the short-token counts.
+ */
+const DEVANAGARI = /[\u0900-\u097F]/;
+// Dependent vowel signs / signs that can never start a real word.
+const MATRA_START = /^[\u0900-\u0903\u093A\u093C\u0941-\u0948\u094D\u0951-\u0957\u0962\u0963]/;
+// A token made only of signs/matras (no base letter) is always a fragment.
+const SIGN_ONLY = /^[\u0900-\u0903\u093A\u093C\u093E-\u094D\u0951-\u0957\u0962\u0963]+$/;
+const COMMON_SHORT_HINDI = new Set([
+  'है', 'हैं', 'था', 'थी', 'थे', 'का', 'की', 'के', 'को', 'से', 'ने', 'पर', 'में', 'मे',
+  'और', 'यह', 'वह', 'एक', 'दो', 'भी', 'ही', 'तो', 'ना', 'नहीं', 'क्या', 'कब', 'कहाँ',
+  'कौन', 'कैसे', 'क्यों', 'अब', 'जब', 'तब', 'सब', 'हर', 'बाद', 'साथ', 'लिए', 'द्वारा',
+]);
+
+const bareToken = (t: string) => t.replace(/^[^\p{L}\p{N}\u0900-\u097F]+|[^\p{L}\p{N}\u0900-\u097F]+$/gu, '');
+
+/** True when Devanagari (or any script) is spaced/fragmented extraction. */
+export function isFragmentedText(s: string): boolean {
+  const tokens = stripBoxes(s).split(' ').map(bareToken).filter(Boolean);
+  if (tokens.length === 0) return false;
+
+  // Run of spaced single characters in any script: "H I S T O R Y".
+  let singleRun = 0;
+  for (const t of tokens) {
+    singleRun = [...t].length === 1 ? singleRun + 1 : 0;
+    if (singleRun >= 4) return true;
+  }
+
+  const devTokens = tokens.filter((t) => DEVANAGARI.test(t));
+  if (devTokens.length === 0) return false;
+
+  const signOnly = devTokens.filter((t) => SIGN_ONLY.test(t)).length;
+  const matraStart = devTokens.filter((t) => MATRA_START.test(t)).length;
+  // Orphan matra/sign tokens never occur in clean Hindi.
+  if (signOnly >= 1) return true;
+  if (matraStart >= 2 || matraStart / devTokens.length > 0.2) return true;
+  // Broken matra inside a token: doubled dependent vowel signs.
+  if (devTokens.some((t) => /[\u093E-\u094C]{2,}/.test(t))) return true;
+
+  // Single-syllable tokens (one grapheme cluster — मौ, र्य, सा, म्रा,
+  // प्रा — not a common short word): clean Hindi has an occasional
+  // one; extraction fragments are runs of them or most of the line.
+  const graphemes = (t: string) =>
+    typeof Intl !== 'undefined' && 'Segmenter' in Intl
+      ? [...new Intl.Segmenter('hi', { granularity: 'grapheme' }).segment(t)].length
+      : [...t].length;
+  const isShortFragment = (t: string) =>
+    DEVANAGARI.test(t) && graphemes(t) <= 1 && !COMMON_SHORT_HINDI.has(t);
+  let shortRun = 0;
+  let shortCount = 0;
+  for (const t of tokens) {
+    if (isShortFragment(t)) {
+      shortRun += 1;
+      shortCount += 1;
+      if (shortRun >= 3) return true;
+    } else {
+      shortRun = 0;
+    }
+  }
+  if (devTokens.length >= 4 && shortCount >= 3 && shortCount / devTokens.length >= 0.5) return true;
+  // A word broken at a virama ("संस् कृ ति") plus other fragments.
+  const viramaEnding = devTokens.filter((t) => t.endsWith('\u094D')).length;
+  if (viramaEnding >= 2 || (viramaEnding >= 1 && shortCount >= 2)) return true;
+  return false;
 }
 
-/** True when extracted text is box/garble-heavy and cannot be trusted. */
+/**
+ * Salvage only clean English/number phrases from a garbled line —
+ * e.g. HISTORY, UNIT 1, Abhi SSC Academy, SSC + Railway GK GS.
+ * Fragmented Devanagari is dropped, never salvaged.
+ */
+export function salvageCleanPhrases(s: string): string[] {
+  const text = stripBoxes(s);
+  const phrases = text.match(/[A-Za-z][A-Za-z0-9&+\-/]*(?:\s+(?:[A-Za-z][A-Za-z0-9&+\-/]*|\d+|\+|&))*/g) || [];
+  return [...new Set(phrases.map(clean).filter((p) => p.length >= 3 && /[A-Za-z]{2,}/.test(p)))];
+}
+
+export function sanitizeCueText(s: string): string {
+  const stripped = stripBoxes(s);
+  // Fragmented extraction: keep only clean English/number phrases.
+  if (isFragmentedText(stripped)) return salvageCleanPhrases(stripped).join(' | ');
+  return stripped;
+}
+
+/** True when extracted text is box/fragment garble and cannot be trusted. */
 export function isGarbledText(s: string): boolean {
   const text = clean(s);
   if (!text) return true;
+  if (isFragmentedText(text)) return true;
   const boxes = (text.match(BOX_CHARS) || []).length;
   if (boxes === 0) return false;
-  const kept = sanitizeCueText(text);
+  const kept = stripBoxes(text);
   // Mostly boxes, or almost nothing readable survives stripping.
   return boxes / text.length > 0.15 || kept.replace(/[^A-Za-z0-9\u0900-\u097F]/g, '').length < 4;
 }
 
-/** Keep only readable lines; salvage clean fragments from mixed lines. */
+/** Keep only readable lines; salvage clean English phrases from garble. */
 export function readableLines(lines: string[]): string[] {
   const out: string[] = [];
   for (const line of lines) {
     if (!isGarbledText(line)) {
       out.push(sanitizeCueText(line));
     } else {
-      const kept = sanitizeCueText(line);
-      // Salvage a substantial clean English/number fragment if present.
-      if (kept.length >= 12 && /[A-Za-z]{4,}/.test(kept)) out.push(kept);
+      out.push(...salvageCleanPhrases(line));
     }
   }
-  return out.filter(Boolean);
+  return [...new Set(out.filter(Boolean))];
 }
 
 /** Extract readable text lines per slide with pdf.js (already in the app). */
