@@ -89,7 +89,9 @@ export function stripFooterRemnants(s: string): string {
     if (answerMatch && answerMatch.index !== undefined) {
       const tail = segment.slice(answerMatch.index + answerMatch[0].length);
       const tailTokens = tail.split(' ').filter(Boolean);
+      const isAnswerLetter = tailTokens.length === 1 && /^\([a-dA-D]\)$/.test(tailTokens[0]);
       const fragmentaryTail =
+        !isAnswerLetter &&
         tailTokens.length > 0 &&
         tailTokens.every(
           (t) =>
@@ -190,6 +192,7 @@ export function isFragmentedText(s: string): boolean {
     const tailTokens = answerMatch[1].split(/[\s|]+/).filter(Boolean);
     if (
       tailTokens.length > 0 &&
+      !(tailTokens.length === 1 && /^\([a-dA-D]\)$/.test(tailTokens[0])) &&
       tailTokens.every(
         (t) => isShortDevFragment(t) || /^[A-Za-z]$/.test(bareToken(t)) || (DEVANAGARI.test(t) && t.includes(',')),
       )
@@ -310,7 +313,7 @@ export async function extractSlideTexts(pdf: PDFDocProxy, maxPages = LECTURE_PLA
         // Drop footers / page numbers / repeated contact lines.
         .filter((line) => !/^\d{1,3}$/.test(line))
         .filter((line) => !/(arenaai\.in|whatsapp|@gmail|https?:\/\/)/i.test(line));
-      slides.push({ page: pageNumber, lines: readableLines([...new Set(lines)]).slice(0, 14) });
+      slides.push({ page: pageNumber, lines: readableLines([...new Set(lines)]).slice(0, 24) });
     } catch {
       slides.push({ page: pageNumber, lines: [] });
     }
@@ -371,8 +374,151 @@ export async function requestAiLecturePlan(slides: SlideText[]): Promise<string[
 }
 
 export function parsePlanText(text: string): string[] {
+  if (/^---$/m.test(text)) {
+    return text
+      .split(/^---$/m)
+      .map((chunk) => chunk.split('\n').map((l) => sanitizeCueText(l)).filter(Boolean).join('\n'))
+      .filter(Boolean);
+  }
   return text
     .split('\n')
     .map((line) => sanitizeCueText(line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '')))
     .filter(Boolean);
+}
+
+/* ------------------------------------------------------------------ */
+/* Story script (Abhishek Sir, 22 Dec 2026): short kahani converted   */
+/* ONLY from the PPT's own facts, simple word-by-word speakable       */
+/* lines. No invented facts. Questions: answer + all four options     */
+/* explained only from PPT facts; if the PPT gives no answer, say so. */
+/* ------------------------------------------------------------------ */
+
+const OPTION_MARKER = /(?:^|\s)(?:\(?([a-dA-D])\)|[1-4][.)])\s+/g;
+
+interface ParsedQuestion {
+  question: string;
+  options: { label: string; text: string }[];
+  answer: string; // '' when the PPT does not give it
+}
+
+function parseQuestionSlide(lines: string[]): ParsedQuestion | null {
+  const joined = lines.join(' ');
+  const answerMatch = joined.match(/(?:उत्तर|Answer|Ans\.?)\s*[:\-–]?\s*(\(?[a-dA-D]\)?|[^|]+?)(?=$|\s+(?:\(?[a-dA-D]\)|[1-4][.)])\s)/i);
+  const body = answerMatch ? joined.slice(0, answerMatch.index).trim() : joined;
+
+  const markers: { label: string; start: number; textStart: number }[] = [];
+  OPTION_MARKER.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = OPTION_MARKER.exec(body)) !== null) {
+    markers.push({
+      label: (m[1] || String(markers.length + 1)).toUpperCase(),
+      start: m.index,
+      textStart: m.index + m[0].length,
+    });
+  }
+  // Need at least 3 options in a/b/c/d order to call it a question slide.
+  if (markers.length < 3) return null;
+  const letterMarkers = markers.filter((mk) => /^[A-D]$/.test(mk.label)).length;
+  if (letterMarkers < 3 && !body.includes('?')) return null;
+  const options = markers.slice(0, 4).map((mk, i) => ({
+    label: 'ABCD'[i],
+    text: clean(body.slice(mk.textStart, markers[i + 1]?.start ?? body.length)).replace(/[|]+$/, '').trim(),
+  }));
+  if (options.some((o) => !o.text)) return null;
+  const question = clean(body.slice(0, markers[0].start));
+  if (!question) return null;
+  let answer = answerMatch ? clean(answerMatch[1]).replace(/^\(|\)$/g, '') : '';
+  // Normalise a letter answer to that option's text.
+  if (/^[a-dA-D]$/.test(answer)) {
+    const opt = options['ABCD'.indexOf(answer.toUpperCase())];
+    answer = opt ? `${opt.label}. ${opt.text}` : answer.toUpperCase();
+  }
+  return { question, options, answer };
+}
+
+/** PPT fact lines (any slide) that mention an option's key words. */
+function factsMentioning(optionText: string, allLines: string[]): string[] {
+  const words = optionText
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 4);
+  if (!words.length) return [];
+  return allLines
+    .filter((line) => {
+      const lower = line.toLowerCase();
+      return words.some((w) => lower.includes(w));
+    })
+    .slice(0, 1);
+}
+
+const CONNECTORS = [
+  'Pehli baat ye hai ki',
+  'Phir ye bhi yaad rakhiye ki',
+  'Iske baad ye baat aati hai ki',
+  'Aur ek important baat ye hai ki',
+  'Saath mein ye bhi hai ki',
+  'Phir aage ye hai ki',
+];
+
+const asSentence = (s: string) => {
+  const t = clean(s).replace(/^[•\-*]\s*/, '');
+  return /[।.!?]$/.test(t) ? t : `${t}.`;
+};
+
+/**
+ * One story script per slide. Every fact line of the slide is spoken,
+ * in slide order, wrapped in simple connectors — conversion only,
+ * nothing new added. Question slides get question, answer (only if
+ * the PPT gives it) and a short explanation for all four options.
+ */
+export function buildStoryScriptPlan(slides: SlideText[]): string[] {
+  return slides.map(({ page, lines: rawLines }) => {
+    const lines = readableLines(rawLines);
+    if (lines.length === 0) {
+      return `Slide ${page} — Kahani:\nIs slide par photo ya diagram hai. Students ko pehle photo dhyaan se dekhne ko boliye, phir usi par baat kijiye.`;
+    }
+    const q = parseQuestionSlide(lines);
+    if (q) {
+      const out: string[] = [`Slide ${page} — Sawaal:`, `Boliye: ${asSentence(q.question)}`];
+      for (const opt of q.options) out.push(`Option ${opt.label}: ${asSentence(opt.text)}`);
+      if (q.answer) {
+        out.push(`Sahi jawab PPT mein diya hai: ${asSentence(q.answer)}`);
+      } else {
+        out.push('PPT mein is sawaal ka jawab nahi diya gaya hai. Jawab khud confirm karke boliye, guess mat kijiye.');
+      }
+      out.push('Chaaron options samjhaiye:');
+      for (const opt of q.options) {
+        const isAnswer =
+          q.answer &&
+          (q.answer.toLowerCase().includes(opt.text.toLowerCase()) ||
+            q.answer.toUpperCase().startsWith(`${opt.label}.`));
+        const otherLines = slides.filter((sl) => sl.page !== page).flatMap((sl) => readableLines(sl.lines));
+        const facts = factsMentioning(opt.text, otherLines);
+        if (isAnswer) {
+          out.push(`Option ${opt.label} sahi hai, kyunki PPT mein jawab yahi diya hai — ${asSentence(opt.text)}`);
+        } else if (facts.length) {
+          out.push(`Option ${opt.label} ke baare mein PPT mein ye hai: ${asSentence(facts[0])}${q.answer ? ' Ye diye gaye jawab se match nahi karta, isliye ye sahi jawab nahi hai.' : ''}`);
+        } else {
+          out.push(
+            `Option ${opt.label} hai — ${asSentence(opt.text)}${q.answer ? ' Ye PPT ke diye gaye jawab se match nahi karta, isliye ye sahi jawab nahi hai.' : ' PPT mein iske baare mein aur kuch nahi diya hai.'}`,
+          );
+        }
+      }
+      return out.join('\n');
+    }
+    const [heading, ...facts] = lines;
+    const out: string[] = [
+      `Slide ${page} — Kahani:`,
+      `Boliye: Chaliye, ab hum baat karte hain — ${asSentence(heading)}`,
+    ];
+    facts.forEach((fact, i) => {
+      out.push(`${CONNECTORS[i % CONNECTORS.length]} ${asSentence(fact)}`);
+    });
+    if (facts.length === 0) {
+      out.push('Isi baat ko simple shabdon mein samjhaiye, phir students se ek chhota sawaal poochhiye.');
+    } else {
+      out.push('Toh students, is slide ki saari baatein yahi thi. Ek baar phir yaad kar lijiye.');
+    }
+    return out.join('\n');
+  });
 }

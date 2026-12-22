@@ -53,6 +53,9 @@ Once DNS propagates, `https://teach.arenaai.in` will serve the app globally acro
 
 ## Changelog
 
+### v2.17.0 — Lecture Plan story script
+- Lecture Plan now shows a short kahani (story) script per slide, converted deterministically ONLY from that PPT's own extracted facts — simple Hindi-English word-by-word speakable lines, every readable fact line covered in slide order, nothing invented. Question slides show the question, all four options, the correct answer only when the PPT itself gives it (otherwise it honestly says the answer is not given in the PPT, never guessed), and a short explanation for all four options derived only from PPT facts. Labelled honestly as "PPT se kahani script", not AI. All existing cue behaviour kept: teacher-only, This Tab recording exclusion, Next/Back, edit (slides separated by ---), persistence, Present Hide, keyboard safety. Old-format auto plans regenerate automatically; manual plans are never overwritten without asking.
+
 ### v2.16.4 — Lecture Cue Mode
 - Teacher-only Lecture Plan panel in the laptop room (also usable in Present mode): opening a PPT/PDF auto-generates a per-slide speaking plan and shows current point big with next 2 points, big Back/Next, progress, edit/paste, clear, hide/show. Plan persists per room in localStorage and follows the slide (Arrow/Space change the slide while follow is on; cue keys work only with the panel focused otherwise). Present-mode Hide hides the panel and pill completely. A manual plan is never overwritten without asking; plans cover the first 120 slides and the panel says so for larger decks.
 - AI route: optional server endpoint `POST /api/lecture-plan` using `TEACHBOARD_AI_API_KEY` (+ optional `TEACHBOARD_AI_BASE_URL`, `TEACHBOARD_AI_MODEL`) from server env only. If no key is configured, the panel uses a deterministic slide-text auto plan and labels it honestly as not AI.
