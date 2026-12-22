@@ -331,7 +331,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       ref={panelRef}
       tabIndex={0}
       aria-label="Lecture cue plan, sirf teacher ke liye"
-      className={`fixed right-3 z-40 flex w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
+      className={`fixed right-3 z-40 flex w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
         presentMode
           ? 'top-16 bottom-20 bg-slate-900/95 text-white ring-white/20 backdrop-blur-md'
           : 'top-[148px] bottom-[76px] bg-white text-slate-900 ring-slate-200'
@@ -487,7 +487,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <p className={`text-xs font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
               Ab ye boliye • Point {index + 1} / {points.length}
             </p>
-            <p className={`mt-2 font-bold break-words whitespace-pre-line ${points[index].length > 220 ? 'text-[17px] leading-relaxed' : 'text-[22px] leading-snug'}`}>{points[index]}</p>
+            <p className={`mt-2 font-bold break-words whitespace-pre-line ${points[index].length > 220 ? 'text-[20px] leading-[1.6]' : 'text-[24px] leading-snug'}`}>{points[index]}</p>
 
             {points[index + 1] && (
               <div className={`mt-4 rounded-2xl px-3 py-3 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>

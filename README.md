@@ -53,7 +53,7 @@ Once DNS propagates, `https://teach.arenaai.in` will serve the app globally acro
 
 ## Changelog
 
-### v2.17.0 — Lecture Plan story script
+### v2.17.1 — Lecture Plan story script
 - Lecture Plan now shows a short kahani (story) script per slide, converted deterministically ONLY from that PPT's own extracted facts — simple Hindi-English word-by-word speakable lines, every readable fact line covered in slide order, nothing invented. Question slides show the question, all four options, the correct answer only when the PPT itself gives it (otherwise it honestly says the answer is not given in the PPT, never guessed), and a short explanation for all four options derived only from PPT facts. Labelled honestly as "PPT se kahani script", not AI. All existing cue behaviour kept: teacher-only, This Tab recording exclusion, Next/Back, edit (slides separated by ---), persistence, Present Hide, keyboard safety. Old-format auto plans regenerate automatically; manual plans are never overwritten without asking.
 
 ### v2.16.4 — Lecture Cue Mode

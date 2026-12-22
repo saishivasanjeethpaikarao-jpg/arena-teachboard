@@ -481,6 +481,7 @@ export function buildStoryScriptPlan(slides: SlideText[]): string[] {
     if (q) {
       const out: string[] = [`Slide ${page} — Sawaal:`, `Boliye: ${asSentence(q.question)}`];
       for (const opt of q.options) out.push(`Option ${opt.label}: ${asSentence(opt.text)}`);
+      out.push('[Rukiye — students ko sochne ka time dijiye, phir jawab boliye]');
       if (q.answer) {
         out.push(`Sahi jawab PPT mein diya hai: ${asSentence(q.answer)}`);
       } else {
@@ -504,6 +505,7 @@ export function buildStoryScriptPlan(slides: SlideText[]): string[] {
           );
         }
       }
+      if (q.answer) out.push(`Aakhri baar yaad karwa dijiye: sahi jawab hai — ${asSentence(q.answer)}`);
       return out.join('\n');
     }
     const [heading, ...facts] = lines;
@@ -512,12 +514,17 @@ export function buildStoryScriptPlan(slides: SlideText[]): string[] {
       `Boliye: Chaliye, ab hum baat karte hain — ${asSentence(heading)}`,
     ];
     facts.forEach((fact, i) => {
-      out.push(`${CONNECTORS[i % CONNECTORS.length]} ${asSentence(fact)}`);
+      // Write for the ear: one idea per short spoken sentence.
+      // Long PPT lines split at clause breaks into breath-size lines.
+      const clauses = fact.split(/;\s+|\s+—\s+/).map(clean).filter(Boolean);
+      clauses.forEach((clause, j) => {
+        out.push(j === 0 ? `${CONNECTORS[i % CONNECTORS.length]} ${asSentence(clause)}` : asSentence(clause));
+      });
     });
     if (facts.length === 0) {
       out.push('Isi baat ko simple shabdon mein samjhaiye, phir students se ek chhota sawaal poochhiye.');
     } else {
-      out.push('Toh students, is slide ki saari baatein yahi thi. Ek baar phir yaad kar lijiye.');
+      out.push(`Toh students, yaad rakhiye — ${asSentence(heading)} Is slide ki saari baatein yahi thi.`);
     }
     return out.join('\n');
   });
