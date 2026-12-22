@@ -53,6 +53,9 @@ Once DNS propagates, `https://teach.arenaai.in` will serve the app globally acro
 
 ## Changelog
 
+### v2.18.1 — Compact Lecture Plan panel
+- Panel now uses nearly full viewport height with a one-line header/meta, one-line point+timing, and a compact sticky footer (44px Back/Next, one 36px control row, help text only on tall screens). Script scroll area roughly doubled on laptop screens (251px → 475px at 1366×768 in harness), so far more kahani lines are visible without scrolling. All pro features, recording exclusion, Present Hide, edit/persistence, font control and rehearsal kept.
+
 ### v2.18.0 — Pro Lecture Plan with real AI wiring
 - Lecture Plan is now a pro lecture script per slide: hook question, pause cue, kahani covering every PPT fact, memory hook, exam trap from slide numbers/names, student doubt check, recap and transition. Emphasis words highlighted, pause cues dimmed, speaking-time estimate per slide and whole plan (~130 wpm), font size A-/A+ control, rehearsal auto-scroll mode.
 - Real AI: when `TEACHBOARD_AI_API_KEY` is set in server env (Groq/Gemini/Nvidia/OpenAI-compatible base URL + model, see .env.example), the server generates the pro script constrained to PPT facts only, auth-required, rate-limited, cached per slide-content hash for 24h, labelled "AI Pro Lecture Plan" only on a real AI response. Any AI failure or no key falls back to the deterministic pro plan, never labelled AI. Key stays server-side, never in browser or chat.

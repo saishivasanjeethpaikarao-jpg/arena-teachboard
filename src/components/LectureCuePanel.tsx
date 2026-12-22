@@ -13,7 +13,6 @@ import type { PDFDocProxy } from '../lib/pdfRenderer';
 import {
   buildProLecturePlan,
   estimateSpeakingSeconds,
-  formatSpeakingTime,
   requestAiLecturePlan,
   extractSlideTexts,
   LECTURE_PLAN_MAX_SLIDES,
@@ -50,6 +49,7 @@ interface LectureCuePanelProps {
 }
 
 const storageKey = (code: string) => `teachboard-lecture-cue:${code}`;
+const fmtShortTime = (sec: number) => sec < 60 ? `${sec}s` : `${Math.floor(sec / 60)}m ${sec % 60}s`;
 
 function loadStored(code: string): StoredCue {
   const fallback: StoredCue = {
@@ -300,8 +300,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
 
   const sourceLabel = useMemo(() => {
     if (generating) return 'Plan ban raha hai…';
-    if (source === 'ai') return 'AI Pro Lecture Plan — PPT facts se, aap edit kar sakte hain';
-    if (source === 'auto') return 'Pro Lecture Plan — PPT se kahani script, word by word boliye';
+    if (source === 'ai') return 'AI Pro Lecture Plan • PPT facts se';
+    if (source === 'auto') return 'Pro Plan • PPT kahani script, word by word';
     if (source === 'manual') return 'Aapka apna plan';
     return 'Class se pehle plan yahan likhiye';
   }, [generating, source]);
@@ -370,22 +370,22 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       ref={panelRef}
       tabIndex={0}
       aria-label="Lecture cue plan, sirf teacher ke liye"
-      className={`fixed right-3 z-40 flex w-[min(420px,calc(100vw-24px))] flex-col overflow-hidden rounded-3xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
+      className={`fixed right-2 z-40 flex w-[min(440px,calc(100vw-16px))] flex-col overflow-hidden rounded-2xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
         presentMode
-          ? 'top-16 bottom-20 bg-slate-900/95 text-white ring-white/20 backdrop-blur-md'
-          : 'top-[148px] bottom-[76px] bg-white text-slate-900 ring-slate-200'
+          ? 'top-2 bottom-2 bg-slate-900/95 text-white ring-white/20 backdrop-blur-md'
+          : 'top-[132px] bottom-2 bg-white text-slate-900 ring-slate-200'
       }`}
     >
-      <div className="flex items-start gap-2 px-4 pt-4 pb-2">
+      <div className="flex items-center gap-2 px-3 pt-2 pb-1.5">
         <div className="min-w-0 flex-1">
-          <h3 className="flex items-center gap-2 text-base font-bold">
-            <ListChecks className="h-5 w-5 shrink-0 text-[#7E03FC]" />
+          <h3 className="flex items-center gap-1.5 text-sm font-bold whitespace-nowrap">
+            <ListChecks className="h-4 w-4 shrink-0 text-[#7E03FC]" />
             Lecture Plan
-            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+            <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
               Sirf aapko dikhega
             </span>
           </h3>
-          <p className={`mt-1 text-xs leading-snug ${presentMode ? 'text-white/70' : 'text-slate-500'}`}>
+          <p title={`${sourceLabel}${fileName ? ` • ${fileName}` : ''}`} className={`truncate text-[11px] leading-tight ${presentMode ? 'text-white/70' : 'text-slate-500'}`}>
             {sourceLabel}
             {fileName ? ` • ${fileName}` : ''}
           </p>
@@ -393,18 +393,18 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         <button
           type="button"
           onClick={() => setState((s) => ({ ...s, open: false }))}
-          className={`flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-full transition ${
+          className={`flex min-h-8 min-w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition ${
             presentMode ? 'bg-white/10 hover:bg-white/20' : 'bg-slate-100 hover:bg-slate-200'
           }`}
           aria-label="Lecture plan chhupaiye"
           title="Chhupaiye (Hide)"
         >
-          <ChevronDown className="h-5 w-5" />
+          <ChevronDown className="h-4 w-4" />
         </button>
       </div>
 
       {recordSource !== 'tab' && (
-        <p className="mx-4 mb-2 rounded-2xl bg-amber-100 px-3 py-2 text-xs leading-snug font-semibold text-amber-900">
+        <p className="mx-3 mb-1.5 rounded-xl bg-amber-100 px-2.5 py-1.5 text-[11px] leading-snug font-semibold text-amber-900">
           Dhyaan dijiye: {recordSource === 'window' ? 'Window' : 'Entire Screen'} recording mein ye
           plan video mein dikhega. Video mein plan na aaye, iske liye recording mein
           “This Tab (slide only)” chunein.
@@ -412,7 +412,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       )}
 
       {pendingReplaceKey && pendingReplaceKey === fileKey && !generating && confirmedReplaceKey !== fileKey && (
-        <div className="mx-4 mb-2 rounded-2xl bg-violet-100 px-3 py-3 text-xs leading-snug font-semibold text-violet-950">
+        <div className="mx-3 mb-1.5 rounded-xl bg-violet-100 px-2.5 py-2 text-[11px] leading-snug font-semibold text-violet-950">
           <p>
             Aapka apna plan pehle se hai. PPT khul gaya hai — kya usse naya plan
             banayein, ya apna plan hi rakhein? Apna plan bina poochhe nahi badlega.
@@ -421,7 +421,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <button
               type="button"
               onClick={() => setConfirmedReplaceKey(fileKey)}
-              className="min-h-11 flex-1 cursor-pointer rounded-xl bg-[#7E03FC] px-3 text-xs font-bold text-white"
+              className="min-h-9 flex-1 cursor-pointer rounded-lg bg-[#7E03FC] px-3 text-xs font-bold text-white"
             >
               PPT Se Naya Plan Banaiye
             </button>
@@ -431,7 +431,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
                 setPendingReplaceKey('');
                 setState((st) => ({ ...st, fileKey }));
               }}
-              className="min-h-11 flex-1 cursor-pointer rounded-xl bg-white px-3 text-xs font-bold text-slate-900 ring-1 ring-violet-300"
+              className="min-h-9 flex-1 cursor-pointer rounded-lg bg-white px-3 text-xs font-bold text-slate-900 ring-1 ring-violet-300"
             >
               Apna Plan Rakhein
             </button>
@@ -440,7 +440,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       )}
 
       {generationError && !generating && (
-        <div className="mx-4 mb-2 rounded-2xl bg-red-100 px-3 py-3 text-xs leading-snug font-semibold text-red-950">
+        <div className="mx-3 mb-1.5 rounded-xl bg-red-100 px-2.5 py-2 text-[11px] leading-snug font-semibold text-red-950">
           <p>Plan nahi ban paya. Koi purana plan nahi dikhaya ja raha hai.</p>
           {pdf && fileKey && (
             <button
@@ -449,7 +449,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
                 setGenerationError(false);
                 setRetryNonce((n) => n + 1);
               }}
-              className="mt-2 min-h-11 w-full cursor-pointer rounded-xl bg-red-600 px-3 text-xs font-bold text-white"
+              className="mt-2 min-h-9 w-full cursor-pointer rounded-lg bg-red-600 px-3 text-xs font-bold text-white"
             >
               Dobara Plan Banaiye (Retry)
             </button>
@@ -458,15 +458,15 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       )}
 
       {pdf && pdf.numPages > LECTURE_PLAN_MAX_SLIDES && (
-        <p className="mx-4 mb-2 rounded-2xl bg-amber-100 px-3 py-2 text-xs leading-snug font-semibold text-amber-900">
+        <p className="mx-3 mb-1.5 rounded-xl bg-amber-100 px-2.5 py-1.5 text-[11px] leading-snug font-semibold text-amber-900">
           Is PPT mein {pdf.numPages} slides hain. Lecture plan pehli{' '}
           {LECTURE_PLAN_MAX_SLIDES} slides ka bana hai.
         </p>
       )}
 
-      <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+      <div ref={scrollRef} data-testid="lecture-script-scroll" className="min-h-0 flex-1 scroll-smooth overflow-y-auto px-3.5 pb-2">
         {generating ? (
-          <p className="flex items-center gap-2 py-8 text-sm font-semibold">
+          <p className="flex items-center gap-2 py-4 text-sm font-semibold">
             <Sparkles className="h-5 w-5 animate-pulse text-[#7E03FC]" />
             Slides padh kar aapka lecture plan ban raha hai…
           </p>
@@ -479,7 +479,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
               id="lecture-cue-draft"
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
-              rows={12}
+              rows={18}
               autoFocus
               placeholder={'Pehle topic bataiye\nPhir pehla point example ke saath samjhaiye\nStudents se ek sawaal poochhiye'}
               className={`mt-2 w-full resize-y rounded-2xl border px-3 py-3 text-sm leading-relaxed outline-none focus:border-[#7E03FC] ${
@@ -492,14 +492,14 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
               <button
                 type="button"
                 onClick={saveDraft}
-                className="min-h-12 flex-1 cursor-pointer rounded-2xl bg-[#7E03FC] px-4 text-sm font-bold text-white transition hover:bg-[#6902D4]"
+                className="min-h-11 flex-1 cursor-pointer rounded-xl bg-[#7E03FC] px-4 text-sm font-bold text-white transition hover:bg-[#6902D4]"
               >
                 Plan Save Kijiye
               </button>
               <button
                 type="button"
                 onClick={() => setEditing(false)}
-                className={`min-h-12 cursor-pointer rounded-2xl px-4 text-sm font-bold transition ${
+                className={`min-h-11 cursor-pointer rounded-xl px-4 text-sm font-bold transition ${
                   presentMode ? 'bg-white/10 hover:bg-white/20' : 'bg-slate-100 hover:bg-slate-200'
                 }`}
               >
@@ -508,7 +508,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             </div>
           </div>
         ) : points.length === 0 ? (
-          <div className="py-4">
+          <div className="py-2">
             <p className={`text-sm leading-relaxed ${presentMode ? 'text-white/80' : 'text-slate-600'}`}>
               PPT/PDF khulte hi plan apne aap ban jayega. Ya class se pehle apna plan yahan
               likh dijiye — ek line mein ek point. Lecture ke time sirf Next dabaiye.
@@ -516,45 +516,44 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <button
               type="button"
               onClick={startEditing}
-              className="mt-4 min-h-12 w-full cursor-pointer rounded-2xl bg-[#7E03FC] px-4 text-sm font-bold text-white transition hover:bg-[#6902D4]"
+              className="mt-3 min-h-11 w-full cursor-pointer rounded-xl bg-[#7E03FC] px-4 text-sm font-bold text-white transition hover:bg-[#6902D4]"
             >
               Apna Plan Likhiye
             </button>
           </div>
         ) : (
           <div aria-live="polite">
-            <p className={`text-xs font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
-              Ab ye boliye • Point {index + 1} / {points.length}
+            <p title="Is slide ka bolne ka time aur poora plan time" className={`truncate text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
+              Ab ye boliye • {index + 1}/{points.length} <span className="text-violet-600 normal-case">• ⏱ {fmtShortTime(estimateSpeakingSeconds(points[index]))} • poora {fmtShortTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</span>
             </p>
-            <p className="mt-1 text-xs font-bold text-violet-600">⏱️ Is slide ka bolne ka time: {formatSpeakingTime(estimateSpeakingSeconds(points[index]))} • Poora plan: {formatSpeakingTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</p>
-            <div className="mt-2 font-bold break-words" style={{ fontSize: `${Math.round((points[index].length > 220 ? 20 : 24) * fontScale)}px`, lineHeight: 1.6 }}>{renderScript(points[index])}</div>
+            <div data-testid="lecture-script" className="mt-1.5 font-semibold break-words" style={{ fontSize: `${Math.round((points[index].length > 220 ? 18 : 20) * fontScale)}px`, lineHeight: 1.5 }}>{renderScript(points[index])}</div>
 
             {points[index + 1] && (
-              <div className={`mt-4 rounded-2xl px-3 py-3 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>
+              <div className={`mt-3 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>
                 <p className={`text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-violet-500'}`}>
                   Iske baad
                 </p>
-                <p className="mt-1 line-clamp-4 text-sm leading-relaxed font-semibold break-words whitespace-pre-line">{points[index + 1].replace(/\*\*/g, '')}</p>
+                <p className="mt-1 line-clamp-2 text-xs leading-relaxed font-semibold break-words whitespace-pre-line">{points[index + 1].replace(/\*\*/g, '')}</p>
               </div>
             )}
             {points[index + 2] && (
-              <div className={`mt-2 rounded-2xl px-3 py-3 ${presentMode ? 'bg-white/5' : 'bg-slate-50'}`}>
+              <div className={`mt-1.5 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/5' : 'bg-slate-50'}`}>
                 <p className={`text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/50' : 'text-slate-400'}`}>
                   Phir
                 </p>
-                <p className={`mt-1 line-clamp-3 text-sm leading-relaxed break-words whitespace-pre-line ${presentMode ? 'text-white/80' : 'text-slate-600'}`}>
+                <p className={`mt-1 line-clamp-2 text-xs leading-relaxed break-words whitespace-pre-line ${presentMode ? 'text-white/80' : 'text-slate-600'}`}>
                   {points[index + 2].replace(/\*\*/g, '')}
                 </p>
               </div>
             )}
             {!points[index + 1] && (
-              <p className={`mt-4 rounded-2xl px-3 py-3 text-sm font-semibold ${presentMode ? 'bg-emerald-500/20 text-emerald-200' : 'bg-emerald-50 text-emerald-800'}`}>
+              <p className={`mt-3 rounded-xl px-2.5 py-2 text-sm font-semibold ${presentMode ? 'bg-emerald-500/20 text-emerald-200' : 'bg-emerald-50 text-emerald-800'}`}>
                 Ye aakhri point hai. Students ke sawaal lijiye.
               </p>
             )}
 
             <div
-              className={`mt-4 h-2 overflow-hidden rounded-full ${presentMode ? 'bg-white/15' : 'bg-slate-200'}`}
+              className={`mt-2.5 h-1 overflow-hidden rounded-full ${presentMode ? 'bg-white/15' : 'bg-slate-200'}`}
               role="progressbar"
               aria-valuenow={index + 1}
               aria-valuemin={1}
@@ -571,51 +570,51 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       </div>
 
       {!editing && points.length > 0 && (
-        <div className={`border-t px-4 py-3 ${presentMode ? 'border-white/15' : 'border-slate-200'}`}>
+        <div className={`shrink-0 border-t px-3 py-2 ${presentMode ? 'border-white/15' : 'border-slate-200'}`}>
           <div className="flex gap-2">
             <button
               type="button"
               onClick={() => goTo(index - 1)}
               disabled={index <= 0}
-              className={`flex min-h-14 flex-1 cursor-pointer items-center justify-center gap-1 rounded-2xl text-base font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
+              className={`flex min-h-11 flex-1 cursor-pointer items-center justify-center gap-1 rounded-xl text-sm font-bold transition disabled:cursor-not-allowed disabled:opacity-40 ${
                 presentMode ? 'bg-white/10 hover:bg-white/20' : 'bg-slate-100 hover:bg-slate-200'
               }`}
               aria-label="Pichhla point"
             >
-              <ChevronLeft className="h-6 w-6" /> Back
+              <ChevronLeft className="h-5 w-5" /> Back
             </button>
             <button
               type="button"
               onClick={() => goTo(index + 1)}
               disabled={index >= points.length - 1}
-              className="flex min-h-14 flex-[1.4] cursor-pointer items-center justify-center gap-1 rounded-2xl bg-[#7E03FC] text-base font-bold text-white transition hover:bg-[#6902D4] disabled:cursor-not-allowed disabled:opacity-40"
+              className="flex min-h-11 flex-[1.4] cursor-pointer items-center justify-center gap-1 rounded-xl bg-[#7E03FC] text-sm font-bold text-white transition hover:bg-[#6902D4] disabled:cursor-not-allowed disabled:opacity-40"
               aria-label="Agla point"
             >
-              Next <ChevronRight className="h-6 w-6" />
+              Next <ChevronRight className="h-5 w-5" />
             </button>
           </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
+          <div className="mt-1.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto pb-0.5">
             <button
               type="button"
               onClick={startEditing}
-              className={`inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-bold transition ${
+              className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-bold transition ${
                 presentMode ? 'bg-white/10 hover:bg-white/20' : 'bg-slate-100 hover:bg-slate-200'
               }`}
             >
-              <Pencil className="h-4 w-4" /> Plan Edit
+              <Pencil className="h-3.5 w-3.5" /> Edit
             </button>
-            <button type="button" aria-label="Font chhota" onClick={() => setState((st) => ({ ...st, fontScale: Math.max(0.85, (st.fontScale ?? 1) - 0.1) }))} className={`inline-flex min-h-11 cursor-pointer items-center rounded-full px-3 text-xs font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>A−</button>
-            <button type="button" aria-label="Font bada" onClick={() => setState((st) => ({ ...st, fontScale: Math.min(1.5, (st.fontScale ?? 1) + 0.1) }))} className={`inline-flex min-h-11 cursor-pointer items-center rounded-full px-3 text-sm font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>A+</button>
-            <button type="button" aria-label="Rehearsal auto scroll" onClick={() => setRehearsing((r) => !r)} className={`inline-flex min-h-11 cursor-pointer items-center rounded-full px-3 text-xs font-bold ${rehearsing ? 'bg-emerald-600 text-white' : presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>{rehearsing ? '⏸ Rehearsal Roko' : '▶ Rehearsal'}</button>
+            <button type="button" aria-label="Font chhota" onClick={() => setState((st) => ({ ...st, fontScale: Math.max(0.85, (st.fontScale ?? 1) - 0.1) }))} className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-[11px] font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>A−</button>
+            <button type="button" aria-label="Font bada" onClick={() => setState((st) => ({ ...st, fontScale: Math.min(1.5, (st.fontScale ?? 1) + 0.1) }))} className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-xs font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>A+</button>
+            <button type="button" aria-label="Rehearsal auto scroll" title="Rehearsal auto-scroll" onClick={() => setRehearsing((r) => !r)} className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center rounded-full px-2.5 text-[11px] font-bold ${rehearsing ? 'bg-emerald-600 text-white' : presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>{rehearsing ? '⏸ Roko' : '▶ Practice'}</button>
             {(
-              <label className={`inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>
+              <label className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[11px] font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}>
                 <input
                   type="checkbox"
                   checked={followSlide}
                   onChange={(e) => setState((s) => ({ ...s, followSlide: e.target.checked }))}
                   className="h-4 w-4 accent-[#7E03FC]"
                 />
-                Slide ke saath chale
+                Slide
               </label>
             )}
             {confirmClear ? (
@@ -630,7 +629,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClear(false)}
-                  className={`inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}
+                  className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}
                 >
                   <X className="h-4 w-4" /> Nahi
                 </button>
@@ -639,15 +638,17 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClear(true)}
-                className={`inline-flex min-h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-bold transition ${
+                aria-label="Clear plan"
+                title="Plan clear kijiye"
+                className={`inline-flex min-h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11px] font-bold transition ${
                   presentMode ? 'bg-white/10 hover:bg-red-500/40' : 'bg-slate-100 hover:bg-red-50 hover:text-red-700'
                 }`}
               >
-                <Trash2 className="h-4 w-4" /> Clear
+                <Trash2 className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
-          <p className={`mt-2 text-[11px] leading-snug ${presentMode ? 'text-white/55' : 'text-slate-400'}`}>
+          <p className={`mt-1 hidden truncate text-[10px] leading-tight [@media(min-height:840px)]:block ${presentMode ? 'text-white/55' : 'text-slate-400'}`}>
             {followSlide
               ? 'Arrow / Space se slide badlegi, plan apne aap slide ke saath chalega.'
               : 'Panel par click karke Arrow / Space dabaiye to point badlega. Panel ke bahar ye keys slide badalti hain.'}
