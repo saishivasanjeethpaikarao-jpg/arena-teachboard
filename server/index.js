@@ -335,7 +335,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.17.1', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.18.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -351,6 +351,7 @@ const lecturePlanLimiter = createRateLimiter({
   // Per signed-in user (attachUser runs before this route), IP fallback.
   keyFn: (req, ip) => (req.user?.id ? `user:${req.user.id}` : `ip:${ip}`),
 });
+const lecturePlanCache = new Map(); // slide-hash -> {points, at}
 app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) => {
   if (!req.user) {
     return res.status(401).json({ error: 'Sign in required' });
@@ -369,6 +370,12 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
     .slice(0, 60000);
   const baseUrl = (process.env.TEACHBOARD_AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
   const model = process.env.TEACHBOARD_AI_MODEL || 'gpt-4o-mini';
+  const { createHash } = await import('node:crypto');
+  const cacheKey = createHash('sha256').update(model + slideText).digest('hex');
+  const cached = lecturePlanCache.get(cacheKey);
+  if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
+    return res.json({ points: cached.points, source: 'ai', cached: true });
+  }
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 45000);
   try {
@@ -379,13 +386,13 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
       body: JSON.stringify({
         model,
         temperature: 0.3,
-        max_tokens: Math.min(8000, Math.max(500, slides.length * 120)),
+        max_tokens: Math.min(16000, Math.max(800, slides.length * 450)),
         response_format: { type: 'json_object' },
         messages: [
           {
             role: 'system',
             content:
-              `You write a teacher lecture cue plan. Return JSON only: {"points":["..."]}. Exactly ${slides.length} points — one short speaking cue per slide, in slide order, in simple Hindi Roman mixed with the slide terms. Each cue is under 300 characters, tells the teacher what to say next and one example or question. Never invent facts not in the slide text.`,
+              `You write a PRO teacher lecture script. Return JSON only: {"points":["..."]}. Exactly ${slides.length} points, one per slide in order. Each point is a multi-line word-by-word speakable script in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms, structure: hook question, [Rukiye] pause cue, short kahani covering EVERY fact on that slide only, memory hook one line, exam trap only from slide numbers/names, student doubt check question, recap, transition to next slide. Mark 2-3 emphasis words per slide with **word**. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from slide facts. NEVER invent facts, examples, dates or names not in slide text. Each point under 1800 characters.`,
           },
           { role: 'user', content: slideText },
         ],
@@ -398,7 +405,7 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
     const content = data?.choices?.[0]?.message?.content || '{}';
     const parsed = JSON.parse(content);
     const points = Array.isArray(parsed.points)
-      ? parsed.points.map((p) => String(p).replace(/\s+/g, ' ').trim().slice(0, 300))
+      ? parsed.points.map((p) => String(p).trim().slice(0, 2500))
       : [];
     // One cue per slide is the contract; a wrong count or empty cue
     // would desync the cue from the slide, so reject and let the
@@ -406,6 +413,7 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
     if (points.length !== slides.length || points.some((point) => !point)) {
       return res.status(502).json({ error: 'AI lecture plan did not match the slide count' });
     }
+    lecturePlanCache.set(cacheKey, { points, at: Date.now() });
     return res.json({ points, source: 'ai' });
   } catch {
     return res.status(502).json({ error: 'AI lecture plan could not be generated' });

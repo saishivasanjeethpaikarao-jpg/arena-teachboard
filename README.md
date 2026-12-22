@@ -53,6 +53,10 @@ Once DNS propagates, `https://teach.arenaai.in` will serve the app globally acro
 
 ## Changelog
 
+### v2.18.0 — Pro Lecture Plan with real AI wiring
+- Lecture Plan is now a pro lecture script per slide: hook question, pause cue, kahani covering every PPT fact, memory hook, exam trap from slide numbers/names, student doubt check, recap and transition. Emphasis words highlighted, pause cues dimmed, speaking-time estimate per slide and whole plan (~130 wpm), font size A-/A+ control, rehearsal auto-scroll mode.
+- Real AI: when `TEACHBOARD_AI_API_KEY` is set in server env (Groq/Gemini/Nvidia/OpenAI-compatible base URL + model, see .env.example), the server generates the pro script constrained to PPT facts only, auth-required, rate-limited, cached per slide-content hash for 24h, labelled "AI Pro Lecture Plan" only on a real AI response. Any AI failure or no key falls back to the deterministic pro plan, never labelled AI. Key stays server-side, never in browser or chat.
+
 ### v2.17.1 — Lecture Plan story script
 - Lecture Plan now shows a short kahani (story) script per slide, converted deterministically ONLY from that PPT's own extracted facts — simple Hindi-English word-by-word speakable lines, every readable fact line covered in slide order, nothing invented. Question slides show the question, all four options, the correct answer only when the PPT itself gives it (otherwise it honestly says the answer is not given in the PPT, never guessed), and a short explanation for all four options derived only from PPT facts. Labelled honestly as "PPT se kahani script", not AI. All existing cue behaviour kept: teacher-only, This Tab recording exclusion, Next/Back, edit (slides separated by ---), persistence, Present Hide, keyboard safety. Old-format auto plans regenerate automatically; manual plans are never overwritten without asking.
 

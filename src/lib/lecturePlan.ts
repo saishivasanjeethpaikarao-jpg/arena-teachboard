@@ -368,7 +368,7 @@ export async function requestAiLecturePlan(slides: SlideText[]): Promise<string[
   // count, an empty cue, or an over-long cue means the AI answer cannot
   // be trusted to stay in step — fall back to the slide-text plan.
   if (data.points.length !== slides.length) return null;
-  const points = data.points.map((p) => sanitizeCueText(String(p)).slice(0, 300));
+  const points = data.points.map((p) => String(p).split('\n').map(sanitizeCueText).filter(Boolean).join('\n').slice(0, 2500));
   if (points.some((point) => !point)) return null;
   return points;
 }
@@ -526,6 +526,52 @@ export function buildStoryScriptPlan(slides: SlideText[]): string[] {
     } else {
       out.push(`Toh students, yaad rakhiye — ${asSentence(heading)} Is slide ki saari baatein yahi thi.`);
     }
+    return out.join('\n');
+  });
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Pro lecture layer (22 Dec 2026 night): hook -> context -> core ->  */
+/* memory hook -> exam trap -> student doubt -> recap -> transition. */
+/* Research basis: teleprompter pacing ~130 wpm calm teaching, pause  */
+/* and emphasis marks, chunked lecture with retrieval checks. All     */
+/* content still converted ONLY from PPT facts.                       */
+/* ------------------------------------------------------------------ */
+
+export function estimateSpeakingSeconds(text: string, wpm = 130): number {
+  const spoken = text.replace(/\[[^\]]*\]/g, ' ').replace(/\*\*/g, ' ');
+  const words = spoken.split(/\s+/).filter(Boolean).length;
+  return Math.max(5, Math.round((words / wpm) * 60));
+}
+
+export function formatSpeakingTime(seconds: number): string {
+  if (seconds < 60) return `lagbhag ${seconds} second`;
+  const m = Math.floor(seconds / 60); const sec = seconds % 60;
+  return sec ? `lagbhag ${m} minute ${sec} second` : `lagbhag ${m} minute`;
+}
+
+const numbersIn = (lines: string[]) =>
+  [...new Set(lines.flatMap((l) => l.match(/\b\d[\d,./-]*\b/g) || []))].slice(0, 6);
+
+export function buildProLecturePlan(slides: SlideText[]): string[] {
+  const story = buildStoryScriptPlan(slides);
+  return slides.map(({ page, lines: rawLines }, i) => {
+    const lines = readableLines(rawLines);
+    const heading = lines[0] || `Slide ${page}`;
+    const nextHeading = slides[i + 1] ? readableLines(slides[i + 1].lines)[0] : '';
+    const nums = numbersIn(lines);
+    const out: string[] = [];
+    out.push(`🎯 Hook: Students, ek sawaal sochiye — **${heading}** isme sabse important baat kya hogi?`);
+    out.push('[Rukiye 3 second — students ko sochne dijiye, phir kahani shuru kijiye]');
+    out.push(story[i]);
+    out.push(`🧠 Memory hook: Ek line mein yaad rakhiye — **${heading}**. Students se ye line zor se bulwaiye.`);
+    if (nums.length) out.push(`⚠️ Exam trap: Is slide ke numbers aur dates dhyaan se boliye — ${nums.join(', ')}. Yahi exam mein confuse karte hain, inhe board par likh kar dikhaiye.`);
+    else out.push('⚠️ Exam trap: Is slide ke naam aur terms dhyaan se boliye, milte-julte naam exam mein confuse karte hain.');
+    out.push(`❓ Student doubt check: Poochhiye — "${heading} mein koi doubt hai?" [Rukiye — jawab ka wait kijiye]`);
+    out.push(nextHeading
+      ? `➡️ Transition: Ab isse aage badhte hain — agli slide mein **${nextHeading}** dekhenge.`
+      : '🏁 Closing: Aaj ki class yahi khatm karte hain. Students ke sawaal lijiye, phir ek line mein poora recap boliye.');
     return out.join('\n');
   });
 }
