@@ -39,7 +39,7 @@ const COMMON_SHORT_HINDI = new Set([
   // to each other in clean Hindi: "दिए गए हैं", "फिर क्या हुआ".
   'दिए', 'गए', 'गया', 'गई', 'हुई', 'हुए', 'हुआ', 'किया', 'रहा', 'रही', 'रहे',
   'होता', 'होती', 'होते', 'करता', 'करती', 'करते', 'दिया', 'लिया', 'आया', 'आई', 'आए',
-  'फिर', 'पहले', 'यहाँ', 'वहाँ', 'बिना', 'ऊपर', 'नीचे', 'अंदर', 'बाहर', 'नदी',
+  'फिर', 'पहले', 'युग', 'लाख', 'वर्ग', 'किमी', 'काल', 'नाम', 'नगर', 'घाटी', 'यहाँ', 'वहाँ', 'बिना', 'ऊपर', 'नीचे', 'अंदर', 'बाहर', 'नदी',
 ]);
 
 const bareToken = (t: string) => t.replace(/^[^\p{L}\p{N}\u0900-\u097F]+|[^\p{L}\p{N}\u0900-\u097F]+$/gu, '');
@@ -63,7 +63,7 @@ const isShortDevFragment = (t: string) => {
  */
 const isFragmentToken = (t: string) => {
   const bare = bareToken(t);
-  return DEVANAGARI.test(bare) && graphemeCount(bare) <= 2 && !COMMON_SHORT_HINDI.has(bare);
+  return DEVANAGARI.test(bare) && !bare.includes('.') && graphemeCount(bare) <= 2 && !COMMON_SHORT_HINDI.has(bare);
 };
 
 /**
@@ -552,26 +552,121 @@ export function formatSpeakingTime(seconds: number): string {
 }
 
 const numbersIn = (lines: string[]) =>
-  [...new Set(lines.flatMap((l) => l.match(/\b\d[\d,./-]*\b/g) || []))].slice(0, 6);
+  [...new Set(lines.flatMap((l) => l.match(/\b\d[\d,./-]*\b/g) || []))].slice(0, 8);
 
+/* Intelligent deterministic engine v2 (22 Dec 2026): reads what kind
+   of slide this is and what its facts mean to each other — dates,
+   entities, definitions, cause-effect, superlatives, sequences —
+   then builds hook/memory/trap/doubt from THAT content. Still only
+   PPT facts, still not AI, never labelled AI. */
+type SlideKind = 'title'|'agenda'|'timeline'|'table'|'question'|'map'|'definition'|'cause'|'comparison'|'facts';
+const DATE_RE = /\b\d{3,4}\s*(?:[-–—]\s*\d{2,4})?\s*(?:ई\.पू\.|ईसा|BCE|BC|CE|ई\.)?/g;
+const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|CC BY|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC \+ Railway GK|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
+function keyTerms(lines:string[]):string[]{
+  const terms:string[]=[];
+  for(const l of lines){
+    for(const q of l.match(/['‘]([^'’]{2,40})['’]/g)||[]) terms.push(q.replace(/['‘’]/g,''));
+    const head=l.split(/[—:：•|]/)[0].trim();
+    if(head && head.length>=3 && head.length<=42 && !/^\d+$/.test(head)) terms.push(head.replace(/^[▸\-*]\s*/,''));
+    for(const c of l.match(/\b[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}\b/g)||[]) if(!/^(HISTORY|UNIT|SSC|Railway|GK|GS|VVI|PYQ|UPSC|CAPF|CDS|Concept|Answer|Option)$/.test(c)) terms.push(c);
+  }
+  return [...new Set(terms.map(clean).filter(t=>t.length>=3&&!/^(प्राचीन इतिहास|HISTORY|UNIT \d+|पेज|अध्याय)/i.test(t)))].slice(0,8);
+}
+function classify(lines:string[],page:number):SlideKind{
+  const j=lines.join(' ');
+  if(parseQuestionSlide(lines)) return 'question';
+  if(page===1||lines.length<=3) return 'title';
+  if(/क्या-क्या मिलेगा|इस अध्याय में|agenda|contents/i.test(j)) return 'agenda';
+  const dates=j.match(/\d{3,4}\s*[-–—]\s*\d{2,4}/g)||[];
+  if(dates.length>=2||/कालक्रम|timeline/i.test(j)) return 'timeline';
+  if(/मानचित्र|map|विस्तार/i.test(j)&&lines.length<=8) return 'map';
+  if(/कारण|क्योंकि|इसलिए|परिणाम|पतन के कारण/i.test(j)) return 'cause';
+  if(/सबसे|प्रथम|पहला|विशालतम|बड़ा|छोटा|अपेक्षा/i.test(j)&&lines.length>6) return 'comparison';
+  if(/तालिका|table/i.test(j)||lines.filter(l=>l.includes('•')||l.includes('|')).length>=4) return 'table';
+  if(/अर्थ है|कहलाती|कहलाता|परिभाषा|मतलब/i.test(j)) return 'definition';
+  return 'facts';
+}
+function factConnector(fact:string,i:number):string{
+  if(/कारण|क्योंकि|इसलिए|जिससे|परिणाम/.test(fact)) return 'Yahi wajah samjhiye —';
+  if(/\d{3,4}\s*[-–—]\s*\d{2,4}|\b(1[5-9]|20)\d{2}\b/.test(fact)) return 'Samay par dhyaan dijiye —';
+  if(/सबसे|प्रथम|पहला|विशाल|एकमात्र|अद्वितीय/.test(fact)) return 'Sabse khaas baat ye hai —';
+  if(/अर्थ|कहलात|मतलब|नाम/.test(fact)) return 'Naam ka matlab samjhiye —';
+  if(/नहीं|अभाव|रहित|बिना/.test(fact)) return 'Ye negative point exam mein aata hai —';
+  if(/नदी|तट|क्षेत्र|छोर|स्थित/.test(fact)) return 'Jagah se jod kar yaad kijiye —';
+  return CONNECTORS[i%CONNECTORS.length];
+}
+export function analyzeSlide(linesRaw:string[],page:number){
+  const lines=readableLines(linesRaw).filter(l=>!isNoise(l));
+  const kind=classify(lines,page);
+  // Heading = most title-like line near top: not a bullet, not a
+  // footer, prefers a line naming the topic over the running header.
+  const headingCandidates=lines.slice(0,8).filter(l=>!/^[▸•\-*★]/.test(l)&&l.length>=8&&l.length<=90&&/[\u0900-\u097F]/.test(l));
+  const heading=(headingCandidates[0]||lines[0]||`Slide ${page}`).trim();
+  const facts=lines.filter(l=>clean(l)!==clean(heading)&&(l.length>=12||/[\u0900-\u097F]/.test(l)));
+  const terms=keyTerms(lines);
+  const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
+  const superlative=facts.find(f=>/सबसे|प्रथम|पहला|विशालतम|एकमात्र/.test(f));
+  const definition=facts.find(f=>/अर्थ|कहलात|मतलब/.test(f));
+  const cause=facts.find(f=>/कारण|क्योंकि|इसलिए/.test(f));
+  return {lines,kind,heading,facts,terms,dates,superlative,definition,cause,nums:numbersIn(lines)};
+}
+function hookFor(a:ReturnType<typeof analyzeSlide>):string{
+  const t=a.terms.find(x=>x.length>3)||a.heading;
+  if(a.kind==='title') return `🎯 Hook: Students, aaj ka chapter hai **${a.heading}**. ${a.dates[0]?`Samay yaad rakhiye — **${a.dates[0]}**. `:''}Class ke end tak aap iske sabse important exam points ek line mein bol payenge.`;
+  if(a.kind==='agenda') return `🎯 Hook: Pehle poora map samajh lijiye — is chapter mein hum **${a.terms.slice(0,3).join(', ')||a.heading}** ek-ek karke cover karenge, taaki koi fact miss na ho.`;
+  if(a.kind==='timeline') return `🎯 Hook: Samay ki line par dhyaan dijiye — **${a.dates.slice(0,3).join(' → ')}**. Kaun sa kaal pehle aaya, yahi is slide ka exam sawaal hai.`;
+  if(a.superlative) return `🎯 Hook: Ek record wali baat se shuru karte hain — ${asSentence(a.superlative)}`;
+  if(a.definition) return `🎯 Hook: Naam se shuru karte hain — ${asSentence(a.definition)}`;
+  if(a.kind==='cause') return `🎯 Hook: Sirf kya hua ye nahi, **kyun hua** ye samajhna hai — **${t}** ke peeche ka kaaran dhyaan se suniye.`;
+  if(a.kind==='table') return `🎯 Hook: Ye table poore chapter ki chaabi hai — **${a.terms.slice(0,3).join(', ')}** ko unki khaas baat se jod kar yaad karna hai.`;
+  if(a.kind==='map') return `🎯 Hook: Map par jagah dekhiye — **${t}** kahan hai, yahi pehchan exam mein kaam aayegi.`;
+  return `🎯 Hook: Students, **${t}** mein woh ek baat kaun si hai jo exam mein seedha poochhi ja sakti hai? Dhyaan se suniye.`;
+}
+function trapFor(a:ReturnType<typeof analyzeSlide>):string{
+  if(a.dates.length>=2) return `⚠️ Exam trap: Ye samay aapas mein confuse hote hain — **${a.dates.slice(0,4).join('  |  ')}**. Har date ko uske kaal ke saath jod kar boliye, alag-alag mat ratiye.`;
+  const similar=a.terms.filter((t,i)=>a.terms.some((u,j)=>j!==i&&t.slice(-3)===u.slice(-3)&&t!==u));
+  if(similar.length>=2) return `⚠️ Exam trap: Milte-julte naam confuse karte hain — **${similar.slice(0,3).join(', ')}**. Har naam ke saath uski ek khaas pehchan jod dijiye.`;
+  if(a.nums.length>=2) return `⚠️ Exam trap: Numbers dhyaan se — **${a.nums.slice(0,5).join(', ')}**. Kaun sa number kis cheez ka hai, ye alag-alag boliye.`;
+  const neg=a.facts.find(f=>/नहीं|अभाव|रहित/.test(f));
+  if(neg) return `⚠️ Exam trap: Negative point yaad rakhiye — ${asSentence(neg)} Exam mein yahi ulta karke poochha jata hai.`;
+  return `⚠️ Exam trap: **${a.terms[0]||a.heading}** ko uski khaas pehchan se jodiye, sirf naam ratne se option mein confusion hoga.`;
+}
+function doubtFor(a:ReturnType<typeof analyzeSlide>):string{
+  const q=a.kind==='agenda'?'Chapter ke kaun se hisse mein sabse zyada sawaal aayenge, ye clear hua?'
+    :a.kind==='timeline'?'Kaun sa kaal pehle aaya aur kaun sa baad mein — koi confusion hai?'
+    :a.kind==='table'?'Kaun si jagah kis khaas baat ke liye mashhoor hai — koi do naam mix ho rahe hain?'
+    :a.kind==='cause'?'Kaaran aur parinaam alag-alag samajh aaya, ya dono mix ho rahe hain?'
+    :a.kind==='map'?'Map par chaaron dishaon ke sthal clear hue?'
+    :`${a.terms[0]||a.heading} ki sabse important baat kya thi — ek student bol kar bataye?`;
+  return `❓ Student doubt check: Poochhiye — "${q}" [Rukiye — jawab ka wait kijiye]`;
+}
 export function buildProLecturePlan(slides: SlideText[]): string[] {
-  const story = buildStoryScriptPlan(slides);
-  return slides.map(({ page, lines: rawLines }, i) => {
-    const lines = readableLines(rawLines);
-    const heading = lines[0] || `Slide ${page}`;
-    const nextHeading = slides[i + 1] ? readableLines(slides[i + 1].lines)[0] : '';
-    const nums = numbersIn(lines);
-    const out: string[] = [];
-    out.push(`🎯 Hook: Students, ek sawaal sochiye — **${heading}** isme sabse important baat kya hogi?`);
-    out.push('[Rukiye 3 second — students ko sochne dijiye, phir kahani shuru kijiye]');
-    out.push(story[i]);
-    out.push(`🧠 Memory hook: Ek line mein yaad rakhiye — **${heading}**. Students se ye line zor se bulwaiye.`);
-    if (nums.length) out.push(`⚠️ Exam trap: Is slide ke numbers aur dates dhyaan se boliye — ${nums.join(', ')}. Yahi exam mein confuse karte hain, inhe board par likh kar dikhaiye.`);
-    else out.push('⚠️ Exam trap: Is slide ke naam aur terms dhyaan se boliye, milte-julte naam exam mein confuse karte hain.');
-    out.push(`❓ Student doubt check: Poochhiye — "${heading} mein koi doubt hai?" [Rukiye — jawab ka wait kijiye]`);
-    out.push(nextHeading
-      ? `➡️ Transition: Ab isse aage badhte hain — agli slide mein **${nextHeading}** dekhenge.`
-      : '🏁 Closing: Aaj ki class yahi khatm karte hain. Students ke sawaal lijiye, phir ek line mein poora recap boliye.');
+  const analyses=slides.map(s=>analyzeSlide(s.lines,s.page));
+  const chapter=analyses[0]?.heading||'';
+  return slides.map(({page},i)=>{
+    const a=analyses[i]; const prev=analyses[i-1]; const next=analyses[i+1];
+    if(a.kind==='question'){
+      const story=buildStoryScriptPlan([slides[i]])[0];
+      const q=parseQuestionSlide(a.lines);
+      const confusable=q?.options.find(o=>q.answer&&!q.answer.toUpperCase().startsWith(o.label+'.')&&factsMentioning(o.text,slides.filter(s=>s.page!==page).flatMap(s=>readableLines(s.lines))).length);
+      return [hookFor({...a,kind:'facts'}).replace('🎯 Hook:','🎯 Sawaal hook:'),'[Rukiye 3 second — pehle students ko khud sochne dijiye]',story,
+        confusable?`⚠️ Sabse confusing option hai **Option ${confusable.label}** — kyunki chapter mein iska zikr aata hai, lekin sawaal ka jawab wahi hoga jo PPT mein diya hai.`:'⚠️ Exam trap: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye.',
+        doubtFor(a),next?`➡️ Transition: Ab aage **${next.heading}** par chalte hain.`:'🏁 Closing: Sawaal ke saath chapter ka recap karke class khatm kijiye.'].join('\n');
+    }
+    const out:string[]=[hookFor(a),'[Rukiye 3 second — students ko sochne dijiye, phir kahani shuru kijiye]'];
+    if(prev&&i>0) out.push(`Pichhli slide mein humne **${prev.terms[0]||prev.heading}** dekha tha. Ab usi kahani ko aage badha kar **${a.terms[0]||a.heading}** samajhte hain.`);
+    out.push(`Slide ${page} — Kahani:`);
+    if(a.facts.length===0) out.push('Is slide par photo ya diagram hai. Students ko pehle photo dhyaan se dekhne ko boliye, phir usi par baat kijiye.');
+    a.facts.forEach((fact,fi)=>{
+      fact.split(/;\s+|\s+—\s+/).map(clean).filter(Boolean).forEach((clause,ci)=>{
+        out.push(ci===0?`${factConnector(fact,fi)} ${asSentence(clause)}`:asSentence(clause));
+      });
+    });
+    const chain=[...a.terms.slice(0,3),...a.dates.slice(0,2)].filter(Boolean);
+    if(chain.length>=2) out.push(`🧠 Memory hook: Chain yaad rakhiye — **${chain.join(' → ')}**. Students se ye chain ek saath bulwaiye.`);
+    out.push(trapFor(a)); out.push(doubtFor(a));
+    out.push(`Recap: **${a.heading}** mein yaad rakhna hai — ${a.terms.slice(0,3).join(', ')||a.heading}${a.dates[0]?`, samay ${a.dates[0]}`:''}.`);
+    out.push(next?`➡️ Transition: ${chapter&&i===0?'Chapter ki shuruaat ho gayi hai. ':''}Ab agli slide mein **${next.heading}** dekhenge — ye isi kahani ka agla hissa hai.`:'🏁 Closing: Aaj ki class yahi khatm karte hain. Students ke sawaal lijiye, phir ek line mein poora recap boliye.');
     return out.join('\n');
   });
 }

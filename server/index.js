@@ -25,6 +25,7 @@ import {
   updateRoomTitleByOwner,
 } from './db.js';
 import { attachUser, registerAuthRoutes } from './auth.js';
+import { generateAiLecturePlan, lectureAiProviders } from './lectureAi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -335,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.18.1', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.19.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -353,72 +354,27 @@ const lecturePlanLimiter = createRateLimiter({
 });
 const lecturePlanCache = new Map(); // slide-hash -> {points, at}
 app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) => {
-  if (!req.user) {
-    return res.status(401).json({ error: 'Sign in required' });
-  }
-  const apiKey = process.env.TEACHBOARD_AI_API_KEY;
-  if (!apiKey) {
+  if (!req.user) return res.status(401).json({ error: 'Sign in required' });
+  if (!lectureAiProviders().length) {
     return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
   }
   const slides = Array.isArray(req.body?.slides) ? req.body.slides.slice(0, 120) : [];
-  if (slides.length === 0) {
-    return res.status(400).json({ error: 'No slide text supplied' });
-  }
-  const slideText = slides
-    .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 900)}`)
-    .join('\n\n')
-    .slice(0, 60000);
-  const baseUrl = (process.env.TEACHBOARD_AI_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, '');
-  const model = process.env.TEACHBOARD_AI_MODEL || 'gpt-4o-mini';
+  if (slides.length === 0) return res.status(400).json({ error: 'No slide text supplied' });
+  const slideText = slides.map((s) => `${Number(s?.page) || '?'}:${String(s?.text || '').slice(0, 900)}`).join('\n');
   const { createHash } = await import('node:crypto');
-  const cacheKey = createHash('sha256').update(model + slideText).digest('hex');
+  const cacheKey = createHash('sha256').update(slideText).digest('hex');
   const cached = lecturePlanCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
-    return res.json({ points: cached.points, source: 'ai', cached: true });
+    return res.json({ points: cached.points, source: 'ai', provider: cached.provider, cached: true });
   }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 45000);
   try {
-    const aiRes = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
-        model,
-        temperature: 0.3,
-        max_tokens: Math.min(16000, Math.max(800, slides.length * 450)),
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'system',
-            content:
-              `You write a PRO teacher lecture script. Return JSON only: {"points":["..."]}. Exactly ${slides.length} points, one per slide in order. Each point is a multi-line word-by-word speakable script in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms, structure: hook question, [Rukiye] pause cue, short kahani covering EVERY fact on that slide only, memory hook one line, exam trap only from slide numbers/names, student doubt check question, recap, transition to next slide. Mark 2-3 emphasis words per slide with **word**. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from slide facts. NEVER invent facts, examples, dates or names not in slide text. Each point under 1800 characters.`,
-          },
-          { role: 'user', content: slideText },
-        ],
-      }),
-    });
-    if (!aiRes.ok) {
-      return res.status(502).json({ error: 'AI lecture plan provider failed' });
-    }
-    const data = await aiRes.json();
-    const content = data?.choices?.[0]?.message?.content || '{}';
-    const parsed = JSON.parse(content);
-    const points = Array.isArray(parsed.points)
-      ? parsed.points.map((p) => String(p).trim().slice(0, 2500))
-      : [];
-    // One cue per slide is the contract; a wrong count or empty cue
-    // would desync the cue from the slide, so reject and let the
-    // client fall back to its slide-text plan.
-    if (points.length !== slides.length || points.some((point) => !point)) {
-      return res.status(502).json({ error: 'AI lecture plan did not match the slide count' });
-    }
-    lecturePlanCache.set(cacheKey, { points, at: Date.now() });
-    return res.json({ points, source: 'ai' });
+    // Groq primary, Nvidia NIM fallback (server env keys only).
+    const result = await generateAiLecturePlan({ slides });
+    if (!result) return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
+    lecturePlanCache.set(cacheKey, { points: result.points, provider: result.provider, at: Date.now() });
+    return res.json({ points: result.points, source: 'ai', provider: result.provider });
   } catch {
     return res.status(502).json({ error: 'AI lecture plan could not be generated' });
-  } finally {
-    clearTimeout(timeout);
   }
 }));
 

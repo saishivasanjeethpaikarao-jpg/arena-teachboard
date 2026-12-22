@@ -159,7 +159,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     const current = stateRef.current;
     if (current.fileKey === fileKey && current.points.length > 0) {
       // Old-format auto plan: regenerate as story script. Manual/AI plans stay.
-      if (!((current.source === 'auto' || current.source === 'ai') && current.planVersion !== 3)) return;
+      if (!((current.source === 'auto' || current.source === 'ai') && current.planVersion !== 4)) return;
     }
     if (current.clearedForFileKey === fileKey) return; // Sir cleared it on purpose
     if (generatingForRef.current === fileKey) return;
@@ -199,7 +199,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           index: Math.min(Math.max(currentPage - 1, 0), Math.max((generated as string[]).length - 1, 0)),
           open: true,
           source: generatedSource,
-          planVersion: 3,
+          planVersion: 4,
           fileKey,
           clearedForFileKey: undefined,
         }));
@@ -301,7 +301,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   const sourceLabel = useMemo(() => {
     if (generating) return 'Plan ban raha hai…';
     if (source === 'ai') return 'AI Pro Lecture Plan • PPT facts se';
-    if (source === 'auto') return 'Pro Plan • PPT kahani script, word by word';
+    if (source === 'auto') return 'Smart Plan • PPT samajh kar kahani script';
     if (source === 'manual') return 'Aapka apna plan';
     return 'Class se pehle plan yahan likhiye';
   }, [generating, source]);
