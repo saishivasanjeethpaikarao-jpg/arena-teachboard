@@ -273,16 +273,40 @@ export function isGarbledText(s: string): boolean {
   return boxes / text.length > 0.15 || kept.replace(/[^A-Za-z0-9\u0900-\u097F]/g, '').length < 4;
 }
 
+/**
+ * Running-header / footer noise that survives extraction as clean text
+ * (23 Dec 2026 live finding: Smart Plan point 1 spoke "SSC/Railway 6"
+ * and question slides carried "प्राचीन इतिहास • HISTORY पेज 6 / 27").
+ * Strip those phrases wherever they appear; drop a line left with
+ * nothing real. Real facts mentioning an exam in a sentence survive —
+ * only standalone header/footer forms are removed.
+ */
+export function stripHeaderNoise(s: string): string {
+  let t = clean(s);
+  t = t.replace(/प्राचीन इतिहास\s*[•|]?\s*/g, ' ');
+  t = t.replace(/\bHISTORY\b\s*[•|]?\s*/gi, ' ');
+  t = t.replace(/पेज\s*\d+\s*\/\s*\d+/g, ' ');
+  t = t.replace(/\bSSC\s*[/+]\s*Railway(?:\s+GK(?:\s*[/+]?\s*GS)?)?\s*\d*\b/gi, ' ');
+  t = t.replace(/\bABHI SSC ACADEMY\b[^|]*/gi, ' ');
+  t = t.replace(/Ask Your Query:[^|]*/gi, ' ');
+  t = t.replace(/[\w.]+@gmail\.com/gi, ' ');
+  t = clean(t.replace(/\s*[•|]\s*(?=[•|]|$)/g, ' ').replace(/^[•|]\s*/, ''));
+  // A line that is now only a number / exam tag / punctuation is noise.
+  if (/^[\d\s•|.,:;()\-–—/]+$/.test(t)) return '';
+  if (/^(SSC|Railway|GK|GS|UPSC|PYQ|VVI|UNIT\s*\d+)$/i.test(t)) return '';
+  return t;
+}
+
 /** Keep only readable lines; salvage clean English phrases from garble. */
 export function readableLines(lines: string[]): string[] {
   const out: string[] = [];
   for (const line of lines) {
-    const cleaned = stripFooterRemnants(line);
+    const cleaned = stripHeaderNoise(stripFooterRemnants(line));
     if (!cleaned) continue;
     if (!isGarbledText(cleaned)) {
-      out.push(sanitizeCueText(cleaned));
+      out.push(stripHeaderNoise(sanitizeCueText(cleaned)));
     } else {
-      out.push(...salvageCleanPhrases(cleaned));
+      out.push(...salvageCleanPhrases(cleaned).map(stripHeaderNoise));
     }
   }
   return [...new Set(out.filter(Boolean))];
@@ -535,6 +559,9 @@ function parseQuestionSlide(lines: string[]): ParsedQuestion | null {
   const question = clean(body.slice(0, markers[0].start));
   if (!question) return null;
   let answer = answerMatch ? clean(answerMatch[1]).replace(/^\(|\)$/g, '') : '';
+  // "उत्तर … अंतिम ANSWER SHEET पर हैं — पहले स्वयं उत्तर सोचें" is an
+  // instruction to students, not the answer (23 Dec 2026 live finding).
+  if (/ANSWER SHEET|Ask Your Query|स्वयं उत्तर|ABHI SSC/i.test(answer)) answer = '';
   // Normalise a letter answer to that option's text.
   if (/^[a-dA-D]$/.test(answer)) {
     const opt = options['ABCD'.indexOf(answer.toUpperCase())];
