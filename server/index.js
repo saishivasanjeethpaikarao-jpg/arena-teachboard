@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.31.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.32.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -1058,7 +1058,8 @@ io.on('connection', (socket) => {
     if (!room.strokesByPage[pageKey]) {
       room.strokesByPage[pageKey] = [];
     }
-    if (!room.undoneStrokeIds?.[stroke.id] && room.strokesByPage[pageKey].length < 5000 && !room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
+    if (room.undoneStrokeIds?.[stroke.id]) return; // undone before it landed: never store/broadcast
+    if (room.strokesByPage[pageKey].length < 5000 && !room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
       room.strokesByPage[pageKey].push(stroke);
       if (room.redoByPage && room.redoByPage[pageKey]) {
         room.redoByPage[pageKey] = [];
@@ -1168,6 +1169,7 @@ io.on('connection', (socket) => {
     const list = room.strokesByPage[pageKey] || [];
     if (redoList.length > 0) {
       const restored = redoList.pop();
+      if (room.undoneStrokeIds) delete room.undoneStrokeIds[restored.id];
       list.push(restored);
       room.strokesByPage[pageKey] = list;
       scheduleRoomSave(room);

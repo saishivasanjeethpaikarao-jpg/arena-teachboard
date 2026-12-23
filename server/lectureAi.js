@@ -15,9 +15,15 @@
 import { createHash } from 'node:crypto';
 
 export const LECTURE_AI_CACHE_VERSION = 'v11-lean-prompt-2026-12-23';
-const BATCH_TIMEOUT_MS = 25000;
-const SINGLE_TIMEOUT_MS = 20000;
-const CONCURRENCY = 4;
+const BATCH_TIMEOUT_MS = 20000;
+const SINGLE_TIMEOUT_MS = 15000;
+// Sequential pacing (v2.32, live v2.31: 7/27 in 4min): max ONE call in
+// flight per provider (2 providers = max 2 total), starts paced per
+// provider. Firing 4 parallel batches tripped 429 on both providers,
+// retries multiplied calls, and both got marked exhausted.
+const CONCURRENCY = 2;
+const PACE_MS = { groq: 7000, legacy: 7000, nvidia: 1500 };
+const BUDGET_MS = 165000;
 const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
 
 // Per-slide cache: key includes cache version + language + slide text
@@ -25,9 +31,12 @@ const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
 // LECTURE_AI_CACHE_VERSION invalidates every old cached point.
 const slideCache = new Map(); // key -> {point, provider, at}
 export function clearLectureAiCache() { slideCache.clear(); }
-function slideCacheKey(slide, nextHeading, language, title) {
+function slideCacheKey(slide, language) {
+  // Reuse across decks/rooms/title-extraction changes: same slide text
+  // + language = same point. (Title/next-heading in the key caused
+  // needless misses; transition wording is assembled client-side.)
   return createHash('sha256')
-    .update(`${LECTURE_AI_CACHE_VERSION}\n${language}\n${title || ''}\n${String(slide?.text || '').slice(0, 900)}\n${nextHeading || ''}`)
+    .update(`${LECTURE_AI_CACHE_VERSION}\n${language}\n${String(slide?.text || '').slice(0, 900)}`)
     .digest('hex');
 }
 
@@ -292,7 +301,12 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
     } catch (err) {
       throw new LectureAiError(err?.name === 'AbortError' ? 'timeout' : 'network', provider.name);
     }
-    if (!res.ok) throw new LectureAiError(`http_${res.status}`, provider.name);
+    if (!res.ok) {
+      const err = new LectureAiError(`http_${res.status}`, provider.name);
+      const ra = Number(res.headers?.get?.('retry-after'));
+      if (Number.isFinite(ra) && ra > 0) err.retryAfterMs = Math.min(ra * 1000, 60000);
+      throw err;
+    }
     let data;
     try { data = await res.json(); } catch { throw new LectureAiError('response_json', provider.name); }
     const choice = data?.choices?.[0];
@@ -339,7 +353,7 @@ export function batchSlides(slides) {
  * onProgress({done,total,updates:[{index,point}]}) fires as batches
  * land so the client can show AI points progressively.
  */
-export async function generateAiLecturePlan({ slides: rawSlides, language = 'hinglish', title = '', env = process.env, fetchFn = fetch, log = console, onProgress = null, concurrency = CONCURRENCY }) {
+export async function generateAiLecturePlan({ slides: rawSlides, language = 'hinglish', title = '', env = process.env, fetchFn = fetch, log = console, onProgress = null, concurrency = CONCURRENCY, paceMs = null, budgetMs = BUDGET_MS }) {
   const startedAt = Date.now();
   const providers = lectureAiProviders(env);
   if (!providers.length) return null;
@@ -348,7 +362,10 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   const total = slides.length;
   const points = new Array(total).fill(null);
   const usedProviders = [];
-  const exhausted = new Set(); const limitHits = new Map(); const stats = {}; const bump=(k)=>{stats[k]=(stats[k]||0)+1};
+  const exhausted = new Set(); const cooldownUntil = new Map();
+  const stats = { cacheHits: 0, providerCalls: 0, rateLimited: 0 }; const bump=(k)=>{stats[k]=(stats[k]||0)+1};
+  const deadline = startedAt + budgetMs;
+  const overBudget = () => Date.now() > deadline;
   let done = 0;
 
   const emit = (updates) => {
@@ -360,11 +377,10 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   const missing = [];
   const cachedUpdates = [];
   slides.forEach((slide, i) => {
-    const nextHeading = String(slides[i + 1]?.text || '').split('\n')[0] || '';
-    const key = slideCacheKey(slide, nextHeading, lang, title);
+    const key = slideCacheKey(slide, lang);
     const hit = slideCache.get(key);
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
-      points[i] = hit.point;
+      points[i] = hit.point; stats.cacheHits += 1;
       if (!usedProviders.includes(hit.provider)) usedProviders.push(hit.provider);
       cachedUpdates.push({ index: i, point: hit.point });
     } else {
@@ -376,18 +392,23 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
     return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount: total, total, cached: true };
   }
 
-  // Global provider-call semaphore: invalid-point retries used to fan
-  // out unbounded (4 batches x 3 singles = 12 parallel calls), trip
-  // 429 on both providers, mark them exhausted and collapse aiCount.
-  let callSlots = Math.max(1, concurrency);
-  const callWaiters = [];
-  async function withCallSlot(fn) {
-    if (callSlots <= 0) await new Promise((r) => callWaiters.push(r));
-    else callSlots -= 1;
-    try { return await fn(); } finally {
-      const next = callWaiters.shift();
-      if (next) next(); else callSlots += 1;
-    }
+  // Per-provider sequential queue + pacing: one call in flight per
+  // provider, minimum gap between call STARTS. Invalid-point singles
+  // and retries go through the same queue, so they can never burst.
+  const providerQueues = new Map(); // name -> promise chain
+  const lastStartAt = new Map();
+  function enqueueProviderCall(provider, fn) {
+    const prev = providerQueues.get(provider.name) || Promise.resolve();
+    const run = prev.then(async () => {
+      const pace = paceMs !== null ? paceMs : (PACE_MS[provider.name] ?? 2000);
+      const wait = (lastStartAt.get(provider.name) || 0) + pace - Date.now();
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      lastStartAt.set(provider.name, Date.now());
+      stats.providerCalls += 1;
+      return fn();
+    });
+    providerQueues.set(provider.name, run.catch(() => {}));
+    return run;
   }
 
   async function runBatch(items, rotationStart, emitFailure = true) {
@@ -397,8 +418,13 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
     let lastError = null;
     for (const provider of order) {
       if (exhausted.has(provider.name)) continue;
+      const coolWait = (cooldownUntil.get(provider.name) || 0) - Date.now();
+      if (coolWait > 0) {
+        if (overBudget() || coolWait > 30000) continue;
+        await new Promise((r) => setTimeout(r, coolWait));
+      }
       try {
-        const { pts, reasons } = await withCallSlot(() => callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS));
+        const { pts, reasons } = await enqueueProviderCall(provider, () => callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS));
         const valid = items.filter((it, k) => pts[k]);
         if (!valid.length) throw new LectureAiError('all_points_invalid', provider.name);
         if (!usedProviders.includes(provider.name)) usedProviders.push(provider.name);
@@ -413,7 +439,10 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         if (invalid.length) {
           bump('point_invalid'); log.warn?.(`[lecture-ai] provider=${provider.name} category=point_invalid slides=${invalid.map((it) => it.slide?.page).join(',')} reasons=${invalid.map((it) => reasons[items.indexOf(it)]).join(',')}`);
           // Retry only the invalid pages, single, rotated provider.
-          await Promise.all(invalid.map((it, k) => runBatch([it], rotationStart + k + 2, emitFailure)));
+          for (let k = 0; k < invalid.length; k++) {
+            if (overBudget()) break;
+            await runBatch([invalid[k]], rotationStart + k + 1, emitFailure);
+          }
         }
         return true;
       } catch (err) {
@@ -422,13 +451,23 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         bump(`${provider.name}:${category}`);
         log.warn?.(`[lecture-ai] provider=${provider.name} category=${category} slides=${batch.map((s) => s?.page).join(',')}`);
         if (category === 'http_413') exhausted.add(provider.name);
-        if (category === 'http_429') { const h=(limitHits.get(provider.name)||0)+1; limitHits.set(provider.name,h); if(h>=2) exhausted.add(provider.name); else await new Promise((r)=>setTimeout(r,4000)); }
+        if (category === 'http_429') {
+          stats.rateLimited += 1;
+          // Cooldown, not permanent exhaustion: paced queue + Retry-After
+          // (default 15s for Groq TPM refill) then this provider is usable
+          // again in the retry pass. No immediate in-loop sleep/retry burst.
+          cooldownUntil.set(provider.name, Date.now() + (err.retryAfterMs || 15000));
+        }
       }
     }
     if (items.length > 1) {
       // Retry slide by slide, in parallel, rotated providers.
-      const results = await Promise.all(items.map((it, k) => runBatch([it], rotationStart + k + 1, emitFailure)));
-      return results.some(Boolean);
+      let any = false;
+      for (let k = 0; k < items.length; k++) {
+        if (overBudget()) break;
+        if (await runBatch([items[k]], rotationStart + k + 1, emitFailure)) any = true;
+      }
+      return any;
     }
     // Single slide failed on every provider: leave null (partial).
     if (emitFailure) emit([{ index: items[0].index, point: null }]);
@@ -456,54 +495,42 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   // Limited-concurrency worker pool over batches.
   let nextBatch = 0;
   async function worker() {
-    while (nextBatch < batches.length) {
+    while (nextBatch < batches.length && !overBudget()) {
       const bi = nextBatch;
       nextBatch += 1;
       await runBatch(batches[bi], bi, false);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(concurrency, providers.length, batches.length) }, worker));
 
-  // Second pass (live v2.23: 7/27 pages failed and stayed Smart):
-  // retry every failed page single, providers reversed, exhausted
-  // (413/429) providers allowed again after a short backoff — Groq's
-  // per-minute window has partly refilled by now.
+  // ONE retry pass for failed pages: sequential per provider through
+  // the paced queue, after cooldowns expire. (v2.31 second+third
+  // passes at concurrency 4/3 re-tripped limits and stretched to 4min;
+  // budget caps total time and partial AI returns honestly.)
   const failed = missing.filter((it) => !points[it.index]);
-  if (failed.length) {
+  if (failed.length && !overBudget()) {
     log.warn?.(`[lecture-ai] retry pass: ${failed.length} failed page(s)`);
-    await new Promise((r) => setTimeout(r, 3000));
+    const coolWait = Math.max(0, Math.min(20000,
+      Math.max(...providers.map((pr) => (cooldownUntil.get(pr.name) || 0) - Date.now()), 0)));
+    if (coolWait > 0 && !overBudget()) await new Promise((r) => setTimeout(r, coolWait));
     exhausted.clear();
     let nextFailed = 0;
     async function retryWorker() {
-      while (nextFailed < failed.length) {
+      while (nextFailed < failed.length && !overBudget()) {
         const fi = nextFailed;
         nextFailed += 1;
         await runBatch([failed[fi]], fi + 1, false);
       }
     }
-    await Promise.all(Array.from({ length: Math.min(4, failed.length) }, retryWorker));
-    // Third pass: remaining pages after a longer backoff (Groq TPM
-    // window refills), lower concurrency to avoid re-tripping limits.
-    let stillFailed = failed.filter((it) => !points[it.index]);
-    if (stillFailed.length) {
-      log.warn?.(`[lecture-ai] third pass: ${stillFailed.length} page(s)`);
-      await new Promise((r) => setTimeout(r, 6000));
-      exhausted.clear();
-      let nextThird = 0;
-      async function thirdWorker() {
-        while (nextThird < stillFailed.length) {
-          const ti = nextThird;
-          nextThird += 1;
-          await runBatch([stillFailed[ti]], ti, false);
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(3, stillFailed.length) }, thirdWorker));
-      stillFailed = failed.filter((it) => !points[it.index]);
-    }
+    await Promise.all(Array.from({ length: Math.min(providers.length, failed.length) }, retryWorker));
+    const stillFailed = failed.filter((it) => !points[it.index]);
     if (stillFailed.length) emit(stillFailed.map((it) => ({ index: it.index, point: null })));
+  } else if (failed.length) {
+    emit(failed.map((it) => ({ index: it.index, point: null })));
   }
 
   const aiCount = points.filter(Boolean).length;
-  log.warn?.(`[lecture-ai] done aiCount=${aiCount}/${total} ms=${Date.now() - startedAt} exhausted=${[...exhausted].join(',') || 'none'} stats=${JSON.stringify(stats)}`);
-  return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount, total };
+  stats.ms = Date.now() - startedAt;
+  log.warn?.(`[lecture-ai] done aiCount=${aiCount}/${total} ms=${stats.ms} cacheHits=${stats.cacheHits} calls=${stats.providerCalls} rateLimited=${stats.rateLimited} exhausted=${[...exhausted].join(',') || 'none'} stats=${JSON.stringify(stats)}`);
+  return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount, total, stats };
 }

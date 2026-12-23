@@ -3,7 +3,7 @@ const env = { TEACHBOARD_GROQ_API_KEY: 'test-groq', TEACHBOARD_NVIDIA_API_KEY: '
 console.log('providers', lectureAiProviders(env).map((p) => p.name + ':' + p.model).join(' -> '), 'cache', LECTURE_AI_CACHE_VERSION);
 const quiet = { warn: () => {} };
 const ok = (points, raw) => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: raw ?? JSON.stringify({ points }) } }] }) });
-const fail = (status) => ({ ok: false, status, json: async () => ({}) });
+const fail = (status) => ({ ok: false, status, headers: { get: () => '1' }, json: async () => ({}) });
 function assert(cond, msg) { if (!cond) { console.error('FAIL', msg); process.exit(1); } }
 const batchN = (opts) => (JSON.parse(opts.body).messages[1].content.match(/^Slide /gm) || []).length;
 
@@ -35,14 +35,14 @@ clearLectureAiCache();
     return ok(Array.from({ length: n }, (_, i) => `AI point ${i}`));
   };
   const t0 = Date.now();
-  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, onProgress: (p) => progress.push(p.done) });
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 0, onProgress: (p) => progress.push(p.done) });
   const elapsed = Date.now() - t0;
   assert(r.aiCount === 27, `27 aiCount=${r.aiCount}`);
-  assert(maxInFlight >= 2 && maxInFlight <= 4, `concurrency max=${maxInFlight}`);
+  assert(maxInFlight === 2, `sequential-per-provider max=${maxInFlight} (1/provider x 2)`);
   assert(groqCalls > 0 && nvidiaCalls > 0, `rotation groq=${groqCalls} nvidia=${nvidiaCalls}`);
-  assert(elapsed < 1800, `parallel timing ${elapsed}ms (sequential would be ~2700ms)`);
+  assert(elapsed >= 1400 && elapsed < 2400, `per-provider sequential timing ${elapsed}ms (9 batches, ~5/provider x 300ms)`);
   assert(progress.length >= 3 && progress[progress.length - 1] === 27, `progress ${progress}`);
-  console.log(`PASS 27 slides parallel: ${elapsed}ms, maxConcurrent=${maxInFlight}, groq=${groqCalls} nvidia=${nvidiaCalls}, progress=${progress.join(',')}`);
+  console.log(`PASS 27 slides sequential-per-provider: ${elapsed}ms, maxConcurrent=${maxInFlight}, groq=${groqCalls} nvidia=${nvidiaCalls}, progress=${progress.join(',')}`);
   // Second call: per-slide cache, zero provider calls
   let calls2 = 0;
   const r2 = await generateAiLecturePlan({ slides, env, fetchFn: async () => { calls2 += 1; return fail(500); }, log: quiet });
@@ -123,7 +123,7 @@ clearLectureAiCache();
     return fail(500);
   };
   const progress = [];
-  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, onProgress: (p) => progress.push(p.done) });
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 0, onProgress: (p) => progress.push(p.done) });
   assert(r.aiCount === 6, `retry pass aiCount=${r.aiCount}`);
   assert(progress[progress.length - 1] === 6, `retry progress ${progress}`);
   console.log('PASS retry pass: failed pages retried after backoff, 6/6 AI, progress ends at total');
@@ -211,3 +211,61 @@ clearLectureAiCache();
   console.log('PASS v2.29 loosened: mixed Hinglish + legit personality + mid welcome pass, full-English/credit/start-greeting rejected, reasons categorized');
 }
 console.log('LOOSE-HINGLISH PASS all');
+
+// v2.32 sequential pacing + 429 cooldown + cache reuse + budget
+clearLectureAiCache();
+{
+  // Pacing: same-provider starts spaced by paceMs; max 1 in flight/provider
+  const starts = { groq: [], nvidia: [] }; let inFlight = 0, maxInFlight = 0;
+  const slides = Array.from({ length: 12 }, (_, i) => ({ page: i + 1, text: `paced fact ${i} 1921` }));
+  const mock = async (url, opts) => {
+    const name = url.includes('groq.com') ? 'groq' : 'nvidia';
+    starts[name].push(Date.now()); inFlight += 1; maxInFlight = Math.max(maxInFlight, inFlight);
+    await new Promise((r) => setTimeout(r, 60)); inFlight -= 1;
+    return ok(Array.from({ length: batchN(opts) }, () => 'Teacher says: "paced 1921 hai."'));
+  };
+  const t0 = Date.now();
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 250 });
+  const elapsed = Date.now() - t0;
+  assert(r.aiCount === 12, `paced aiCount=${r.aiCount}`);
+  assert(maxInFlight <= 2, `paced maxInFlight=${maxInFlight}`);
+  for (const name of ['groq', 'nvidia']) {
+    const gaps = starts[name].slice(1).map((t, i) => t - starts[name][i]);
+    assert(gaps.every((g) => g >= 230), `${name} pacing gaps=${gaps}`);
+  }
+  assert(r.stats && r.stats.providerCalls === 4 && r.stats.cacheHits === 0, `stats=${JSON.stringify(r.stats)}`);
+  console.log(`PASS v2.32 pacing: 12 slides ${elapsed}ms maxInFlight=${maxInFlight} groqStarts=${starts.groq.length} nvidiaStarts=${starts.nvidia.length} calls=${r.stats.providerCalls}`);
+  // Cache reuse: same slide text, different title/order context -> 0 calls
+  let calls = 0;
+  const r2 = await generateAiLecturePlan({ slides, title: 'Different Title', env, fetchFn: async () => { calls += 1; return fail(500); }, log: quiet, paceMs: 0 });
+  assert(r2.aiCount === 12 && calls === 0, `cache reuse calls=${calls}`);
+  console.log('PASS v2.32 cache reuse: same text+language, new title, 0 provider calls');
+}
+// 429 cooldown: groq 429 (Retry-After 1s) first, nvidia down, retry pass fills
+clearLectureAiCache();
+{
+  let groq = 0;
+  const slides = [1, 2, 3].map((i) => ({ page: i, text: `cooldown fact ${i} 1921` }));
+  const mock = async (url, opts) => {
+    if (url.includes('groq.com')) { groq += 1; return groq === 1 ? fail(429) : ok(Array.from({ length: batchN(opts) }, () => 'Teacher says: "cooldown 1921 hai."')); }
+    return fail(500);
+  };
+  const t0 = Date.now();
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 0 });
+  assert(r.aiCount === 3, `cooldown aiCount=${r.aiCount}`);
+  assert(r.stats.rateLimited === 1, `rateLimited=${r.stats.rateLimited}`);
+  console.log(`PASS v2.32 429 cooldown: filled 3/3 in ${Date.now() - t0}ms rateLimited=${r.stats.rateLimited} calls=${r.stats.providerCalls}`);
+}
+// Budget: slow providers, tiny budget -> partial returns promptly, no 4min hang
+clearLectureAiCache();
+{
+  const slides = Array.from({ length: 9 }, (_, i) => ({ page: i + 1, text: `slow fact ${i} 1921` }));
+  const mock = async (url, opts) => { await new Promise((r) => setTimeout(r, 400)); return ok(Array.from({ length: batchN(opts) }, () => 'Teacher says: "slow 1921 hai."')); };
+  const t0 = Date.now();
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 0, budgetMs: 500 });
+  const elapsed = Date.now() - t0;
+  assert(elapsed < 2500, `budget elapsed=${elapsed}ms`);
+  assert(r.aiCount >= 3, `budget partial aiCount=${r.aiCount}`);
+  console.log(`PASS v2.32 budget: partial ${r.aiCount}/9 returned in ${elapsed}ms (no retry-pass hang)`);
+}
+console.log('SEQUENTIAL-PACING PASS all');

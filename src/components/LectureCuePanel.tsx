@@ -182,7 +182,13 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       // auto/AI plans in the chosen language. Manual plans never
       // regenerate — the toggle then applies to the next PPT.
       const lang = current.language === 'english' ? 'english' : 'hinglish';
-      if (!((current.source === 'auto' || current.source === 'ai' || current.source === 'mixed') && (current.planVersion !== PLAN_VERSION || (current.planLanguage ?? 'hinglish') !== lang))) return;
+      // Cache reuse: a COMPLETE AI plan is reused as-is. An incomplete
+      // mixed/auto plan (live v2.31: 7/27) regenerates on open — server
+      // per-slide cache returns landed pages instantly, only missing
+      // pages are generated (paced), so aiCount fills in over opens.
+      const incomplete = current.source === 'auto' ||
+        (current.source === 'mixed' && (current.aiCount ?? 0) < current.points.length);
+      if (!((current.source === 'auto' || current.source === 'ai' || current.source === 'mixed') && (current.planVersion !== PLAN_VERSION || (current.planLanguage ?? 'hinglish') !== lang || incomplete))) return;
     }
     if (current.clearedForFileKey === fileKey) return; // Sir cleared it on purpose
     const genKey = `${fileKey}:${language}`;
@@ -200,7 +206,13 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     setGenerationError(false);
     // Drop the previous deck's plan now so stale points are never
     // shown as if they belonged to this file.
-    setState((st) => ({ ...st, open: true, points: [], index: 0, source: 'none' }));
+    // Keep same-deck points visible while incomplete plan fills in;
+    // only a different deck's plan is dropped immediately.
+    if (current.fileKey !== fileKey) {
+      setState((st) => ({ ...st, open: true, points: [], index: 0, source: 'none' }));
+    } else {
+      setState((st) => ({ ...st, open: true }));
+    }
     (async () => {
       try {
         const slides = await extractSlideTexts(pdf);

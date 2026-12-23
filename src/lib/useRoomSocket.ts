@@ -20,6 +20,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [roomState, setRoomState] = useState<RoomState | null>(null);
+  // Synchronous mirror: undo must know the exact stroke id BEFORE the
+  // socket emit. Reading it inside a setState updater emitted
+  // strokeId=undefined (updater runs later), so the server popped a
+  // different/no stroke and the in-flight stroke-end re-added the
+  // "undone" stroke — undo click consumed, nothing removed (locked
+  // slide, v2.31).
+  const roomStateRef = useRef<RoomState | null>(null);
+  useEffect(() => { roomStateRef.current = roomState; }, [roomState]);
+  const undoneIdsRef = useRef<Set<string>>(new Set());
   const [remoteActiveStrokes, setRemoteActiveStrokes] = useState<
     Record<string, { page: number; stroke: Stroke }>
   >({});
@@ -216,6 +225,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     );
 
     socket.on('stroke-end', ({ page, stroke }: { page: number; stroke: Stroke }) => {
+      if (undoneIdsRef.current.has(stroke.id)) return;
       setRemoteActiveStrokes((prev) => {
         if (!prev[stroke.id]) return prev;
         const next = { ...prev };
@@ -392,6 +402,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const emitStrokeEnd = useCallback(
     (page: number, stroke: Stroke) => {
+      undoneIdsRef.current.delete(stroke.id);
+      if (roomStateRef.current) {
+        const key = String(page);
+        const existing = roomStateRef.current.strokesByPage[key] || [];
+        if (!existing.some((x) => x.id === stroke.id)) {
+          roomStateRef.current = { ...roomStateRef.current,
+            strokesByPage: { ...roomStateRef.current.strokesByPage, [key]: [...existing, stroke] } };
+        }
+      }
       setRoomState((prev) => {
         if (!prev) return prev;
         const pageKey = String(page);
@@ -436,14 +455,21 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const undoStroke = useCallback(
     (page: number) => {
-      let removedId: string | undefined;
+      const key = String(page);
+      const list = roomStateRef.current?.strokesByPage[key] || [];
+      if (!list.length) return; // nothing to undo: do not consume/emit
+      const removedId = list[list.length - 1].id;
+      undoneIdsRef.current.add(removedId);
+      if (roomStateRef.current) {
+        roomStateRef.current = { ...roomStateRef.current,
+          strokesByPage: { ...roomStateRef.current.strokesByPage, [key]: list.slice(0, -1) } };
+      }
       setRoomState((prev) => {
         if (!prev) return prev;
-        const key = String(page);
-        const list = prev.strokesByPage[key] || [];
-        if (!list.length) return prev;
-        removedId = list[list.length - 1].id;
-        return { ...prev, strokesByPage: { ...prev.strokesByPage, [key]: list.slice(0, -1) },
+        const cur = prev.strokesByPage[key] || [];
+        const idx = cur.findIndex((x) => x.id === removedId);
+        if (idx < 0) return prev;
+        return { ...prev, strokesByPage: { ...prev.strokesByPage, [key]: cur.filter((_, i) => i !== idx) },
           redoCountByPage: { ...(prev.redoCountByPage || {}), [key]: (prev.redoCountByPage?.[key] || 0) + 1 } };
       });
       socketRef.current?.emit('undo-stroke', { code: roomCode, page, strokeId: removedId });
