@@ -42,6 +42,9 @@ const COMMON_SHORT_HINDI = new Set([
   'दिए', 'गए', 'गया', 'गई', 'हुई', 'हुए', 'हुआ', 'किया', 'रहा', 'रही', 'रहे',
   'होता', 'होती', 'होते', 'करता', 'करती', 'करते', 'दिया', 'लिया', 'आया', 'आई', 'आए',
   'फिर', 'पहले', 'युग', 'लाख', 'वर्ग', 'किमी', 'काल', 'नाम', 'नगर', 'घाटी', 'यहाँ', 'वहाँ', 'बिना', 'ऊपर', 'नीचे', 'अंदर', 'बाहर', 'नदी',
+  // Date/period words: "समय: 3300–1300 ईसा पूर्व" is a clean fact line,
+  // not fragmented extraction (live v2.23 Smart placeholder finding).
+  'समय', 'ईसा', 'पूर्व', 'शताब्दी', 'वर्ष', 'सदी',
 ]);
 
 const bareToken = (t: string) => t.replace(/^[^\p{L}\p{N}\u0900-\u097F]+|[^\p{L}\p{N}\u0900-\u097F]+$/gu, '');
@@ -581,6 +584,14 @@ const ENGLISH_TEMPLATE: [RegExp, string][] = [
   [/, samay /g, ', time period '],
   [/⚠️ Sabse confusing option hai/g, '⚠️ The most confusing option is'],
   [/— kyunki chapter mein iska zikr aata hai, lekin sawaal ka jawab wahi hoga jo PPT mein diya hai\./g, '— because it is mentioned in the chapter, but the answer will be the one given in the PPT.'],
+  [/Chapter ke kaun se hisse mein sabse zyada sawaal aayenge, ye clear hua\?/g, 'Is it clear which part of the chapter will bring the most questions?'],
+  [/Kaun sa kaal pehle aaya aur kaun sa baad mein — koi confusion hai\?/g, 'Which period came first and which later — any confusion?'],
+  [/Kaun si jagah kis khaas baat ke liye mashhoor hai — koi do naam mix ho rahe hain\?/g, 'Which place is famous for which special point — are any two names getting mixed up?'],
+  [/Kaaran aur parinaam alag-alag samajh aaya, ya dono mix ho rahe hain\?/g, 'Did you understand cause and result separately, or are they getting mixed up?'],
+  [/Map par chaaron dishaon ke sthal clear hue\?/g, 'Are the places in all four directions clear on the map?'],
+  [/\[Rukiye — jawab ka wait kijiye\]/g, '[Pause — wait for the answer]'],
+  [/Exam alert: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye\./g, 'Exam alert: While reading the options, match each option with the chapter fact; do not stop at the first option you see.'],
+  [/Is slide par photo ya diagram hai\. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge\./g, 'This slide has a photo or diagram. Look at it carefully first, then we will talk about it.'],
   [/⚠️ Exam trap: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye\./g, '⚠️ Exam trap: While reading the options, match each option with the chapter fact; do not stop at the first option you see.'],
 ];
 
@@ -959,15 +970,19 @@ function classroomSegment(slides: SlideText[], i: number): string {
   }
   const dialogue: string[] = [];
   dialogue.push(hookFor(a).replace(/^🎯 Hook:\s*/, ''));
-  if (a.facts.length === 0) {
+  // Title/agenda slides: facts extraction can be empty while the slide
+  // still carries real lines — speak those, never a photo placeholder.
+  const speakFacts = a.facts.length ? a.facts
+    : a.lines.filter((l) => clean(l) !== clean(a.heading));
+  if (speakFacts.length === 0 && a.lines.length === 0) {
     dialogue.push('Is slide par photo ya diagram hai. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge.');
   }
-  a.facts.forEach((fact, fi) => {
+  speakFacts.forEach((fact, fi) => {
     fact.split(/;\s+|\s+—\s+/).map(clean).filter(Boolean).forEach((clause, ci) => {
       dialogue.push(ci === 0 ? `${factConnector(fact, fi)} ${asSentence(clause)}` : asSentence(clause));
     });
   });
-  const board = [...new Set([...a.terms.slice(0, 4), ...a.dates.slice(0, 3)])].filter(Boolean);
+  const board = [...new Set([...a.terms.slice(0, 4), ...a.dates.slice(0, 3), ...(a.facts.length ? [] : speakFacts.slice(0, 3))])].filter(Boolean);
   const askTerm = a.terms[0] || a.heading;
   const expected = a.dates[0]
     ? `${askTerm} — samay ${a.dates[0]}`
@@ -992,28 +1007,42 @@ function classroomSegment(slides: SlideText[], i: number): string {
 function rapidFireAndClosing(slides: SlideText[], language: LectureLanguage): string {
   const lines: string[] = ['Final Revision — Rapid Fire:'];
   let count = 0;
+  const seen = new Set<string>();
   for (const slide of slides) {
-    const a = analyzeSlide(slide.lines, slide.page);
-    if (a.kind === 'question') {
-      const q = parseQuestionSlide(a.lines);
-      if (q && q.answer) {
-        lines.push(`Teacher asks: "${asSentence(q.question)}"`);
-        lines.push(`Expected answer: ${asSentence(q.answer)}`);
-        count += 1;
-      }
-    }
     if (count >= 5) break;
+    const a = analyzeSlide(slide.lines, slide.page);
+    if (a.kind !== 'question') continue;
+    const q = parseQuestionSlide(a.lines);
+    // Verified only: answer must match one of the printed options and
+    // every number in Q/A must appear on that slide (live v2.23 garble:
+    // Rapid Fire answers carried invented years like 1980/2026).
+    if (!q || !q.answer || seen.has(q.question)) continue;
+    const slideNums = new Set((a.lines.join(' ').match(/\d[\d,]*/g) || []).map((n) => n.replace(/,/g, '')));
+    const qaNums = (`${q.question} ${q.answer}`.match(/\d[\d,]*/g) || []).map((n) => n.replace(/,/g, ''));
+    if (qaNums.some((n) => Number(n) > 10 && !slideNums.has(n))) continue;
+    const answerMatchesOption = q.options.some((o) =>
+      q.answer.toUpperCase().startsWith(`${o.label}.`) ||
+      q.answer.toLowerCase().includes(o.text.toLowerCase()));
+    if (!answerMatchesOption) continue;
+    seen.add(q.question);
+    lines.push(`Teacher asks: "${asSentence(q.question)}"`);
+    lines.push(`Expected answer: ${asSentence(q.answer)}`);
+    count += 1;
   }
-  if (count < 5) {
+  if (count === 0) {
+    // No verified Q&A in the PPT: ask from real board facts only —
+    // the expected answer is the fact line itself, verbatim, so no
+    // term/date pairing can be invented.
     for (const slide of slides) {
+      if (count >= 3) break;
       const a = analyzeSlide(slide.lines, slide.page);
       if (a.kind === 'question' || a.kind === 'title' || a.kind === 'agenda') continue;
-      const term = a.terms[0];
-      if (!term) continue;
-      lines.push(`Teacher asks: "${term} — ek line mein kya yaad rakhna hai?"`);
-      lines.push(`Expected answer: ${a.dates[0] ? `${term}, samay ${a.dates[0]}` : (a.facts[0] ? asSentence(a.facts[0]) : term)}`);
+      const fact = a.facts.find((f) => f.length >= 20 && !seen.has(f));
+      if (!fact) continue;
+      seen.add(fact);
+      lines.push(`Teacher asks: "${a.heading} — ek line mein kya yaad rakhna hai?"`);
+      lines.push(`Expected answer: ${asSentence(fact)}`);
       count += 1;
-      if (count >= 5) break;
     }
   }
   if (count === 0) lines.push('Teacher asks: "Aaj ke chapter ki sabse important baat ek line mein boliye."');

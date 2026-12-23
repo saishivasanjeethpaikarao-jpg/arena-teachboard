@@ -96,3 +96,36 @@ assert(parsePoints('```json\n{"points":["a"]}\n```', 1, 'x')[0] === 'a', 'fence'
 assert(parsePoints('Here: {"points":[{"text":"b"}]} done', 1, 'x')[0] === 'b', 'prose');
 console.log('PASS robust JSON parsing');
 console.log('AI MOCK PASS all');
+
+// Strict facts: invented Class 6 / geography / exam / year rejected, retried
+clearLectureAiCache();
+{
+  const { validatePointFacts } = await import('../server/lectureAi.js');
+  assert(!validatePointFacts('Students of Class 6, this geography chapter is for SSC Railway. Harappa 1921.', 'Harappa excavated 1921'), 'invented class/exam');
+  assert(!validatePointFacts('Harappa was excavated in 1980.', 'Harappa excavated 1921'), 'invented year');
+  assert(validatePointFacts('Teacher says: Harappa 1921, Mohenjodaro 1922, period 3300-1300 BCE.', 'Harappa 1921 Mohenjodaro 1922 3300-1300 BCE'), 'real facts pass');
+  const slides = [{ page: 1, text: 'Harappa excavated 1921' }];
+  const mock = async (url) => url.includes('groq.com')
+    ? ok(['Class 6 geography: Harappa 1921 for SSC exam.'])
+    : ok(['Teacher says: "Harappa was excavated in 1921."']);
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
+  assert(r.aiCount === 1 && r.points[0].includes('1921') && !r.points[0].includes('Class 6'), 'strict facts retry');
+  console.log('PASS strict facts: invented Class 6/geography/exam rejected, clean point from other provider');
+}
+
+// Retry pass: pages failing first pass (429 exhausted) succeed on retry
+clearLectureAiCache();
+{
+  let groqCalls = 0;
+  const slides = Array.from({ length: 6 }, (_, i) => ({ page: i + 1, text: `fact ${i} year 1921` }));
+  const mock = async (url, opts) => {
+    if (url.includes('groq.com')) { groqCalls += 1; return groqCalls <= 1 ? fail(429) : ok(Array.from({ length: batchN(opts) }, () => 'AI retry ok 1921')); }
+    return fail(500);
+  };
+  const progress = [];
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, onProgress: (p) => progress.push(p.done) });
+  assert(r.aiCount === 6, `retry pass aiCount=${r.aiCount}`);
+  assert(progress[progress.length - 1] === 6, `retry progress ${progress}`);
+  console.log('PASS retry pass: failed pages retried after backoff, 6/6 AI, progress ends at total');
+}
+console.log('QUALITY PASS all');

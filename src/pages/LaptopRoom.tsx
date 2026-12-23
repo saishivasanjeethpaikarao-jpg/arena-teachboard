@@ -10,7 +10,6 @@ import {
   Download,
   Eraser,
   ExternalLink,
-  EyeOff,
   FilePlus2,
   FileText,
   FileUp,
@@ -23,7 +22,6 @@ import {
   MicOff,
   Pause,
   Play,
-  Minimize2,
   Minus,
   Plus,
   RotateCcw,
@@ -46,6 +44,7 @@ import { ContinuousCanvas } from '../components/ContinuousCanvas';
 import { DraggableShowToolsButton } from '../components/DraggableShowToolsButton';
 import { SlideCanvas } from '../components/SlideCanvas';
 import { LectureCuePanel } from '../components/LectureCuePanel';
+import { PresentToolbar } from '../components/PresentToolbar';
 import {
   exportAnnotatedPdf,
   loadPdfDocument,
@@ -60,7 +59,7 @@ import {
   saveRecoveryMeta,
   type RecordingRecoveryMeta,
 } from '../lib/recordingRecovery';
-import type { LibraryItem } from '../types';
+import type { LibraryItem, StrokeTool } from '../types';
 import { finalizeRecordingBlob } from '../lib/finalizeRecording';
 import { createSlideCaptureStream, RECORDING_QUALITY_PRESETS, type RecordingQuality } from '../lib/slideCapture';
 
@@ -83,6 +82,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     changePage,
     undoStroke,
     redoStroke,
+    emitStrokeStart,
+    emitStrokePoints,
+    emitStrokeEnd,
+    emitStrokeCancel,
     clearPage,
     emitTogglePresent,
     recordingCommand,
@@ -114,6 +117,11 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [copied, setCopied] = useState(false);
   const [presentMode, setPresentMode] = useState(false);
   const [presentControlsHidden, setPresentControlsHidden] = useState(false);
+  // Drawing tools in Present mode (pencil / colour / eraser / undo).
+  // Sir reported the eye/Hide bar had no tools to bring back.
+  const [presentTool, setPresentTool] = useState<StrokeTool>('pen');
+  const [presentColor, setPresentColor] = useState('#EF4444');
+  const [showPresentColors, setShowPresentColors] = useState(false);
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [showSlidesPanel, setShowSlidesPanel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -1587,7 +1595,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               canvasSettings={canvasSettings}
               viewport={viewport}
               laserPoint={laserPoint}
-              interactive={false}
+              interactive={presentMode && !presentControlsHidden}
+              tool={presentTool}
+              color={presentColor}
+              onStrokeStart={(pageNum, stroke) => emitStrokeStart(pageNum, stroke)}
+              onStrokePoints={(pageNum, strokeId, points) => emitStrokePoints(pageNum, strokeId, points)}
+              onStrokeEnd={(pageNum, stroke) => emitStrokeEnd(pageNum, stroke)}
+              onStrokeCancel={emitStrokeCancel}
               onSelectPage={(p) => changePage(p)}
               onDeletePage={!presentMode ? handleDeleteSlide : undefined}
               onViewportChange={updateViewport}
@@ -1602,7 +1616,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               canvasSettings={canvasSettings}
               viewport={viewport}
               laserPoint={activeLaser}
-              interactive={false}
+              interactive={presentMode && !presentControlsHidden}
+              tool={presentTool}
+              color={presentColor}
+              onStrokeStart={(stroke) => emitStrokeStart(currentPage, stroke)}
+              onStrokePoints={(strokeId, points) => emitStrokePoints(currentPage, strokeId, points)}
+              onStrokeEnd={(stroke) => emitStrokeEnd(currentPage, stroke)}
+              onStrokeCancel={emitStrokeCancel}
               allowPanOnDrag={panMode}
               onViewportChange={updateViewport}
               renderMinWidth={(recording || startingRecording) && recordSource === 'tab' ? RECORDING_QUALITY_PRESETS[recordQuality].width : undefined}
@@ -1782,55 +1802,26 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             />
           )}
           {roomState?.hasFile && presentMode && !presentControlsHidden && totalPages > 0 && (
-            <div className="fixed bottom-4 left-1/2 z-30 flex h-11 -translate-x-1/2 items-center gap-1 rounded-full bg-slate-900/90 px-2 text-white shadow-md ring-1 ring-white/15 backdrop-blur-md">
-              <button
-                onClick={handlePrevPage}
-                disabled={currentPage <= 1}
-                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-30"
-                title="Previous slide (Left arrow)"
-              >
-                <ChevronLeft className="h-4 w-4" />
-              </button>
-              <span className="font-mono-code min-w-[64px] text-center text-xs font-semibold tabular-nums">
-                {currentPage} / {totalPages}
-              </span>
-              <button
-                onClick={handleNextPage}
-                disabled={currentPage >= totalPages}
-                className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full transition hover:bg-white/10 disabled:opacity-30"
-                title="Next slide (Right arrow)"
-              >
-                <ChevronRight className="h-4 w-4" />
-              </button>
-              <div className="mx-1 h-4 w-px bg-white/20" />
-              {!recording && (
-                <button
-                  onClick={toggleRecording}
-                  disabled={startingRecording}
-                  className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-red-600 px-3 text-xs font-bold whitespace-nowrap text-white hover:bg-red-500 disabled:opacity-60"
-                  aria-label="Start recording"
-                >
-                  <Video className="h-4 w-4" /> Record
-                </button>
-              )}
-              <button
-                onClick={() => setPresentControlsHidden(true)}
-                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-xs font-bold whitespace-nowrap text-white hover:bg-white/20"
-                aria-label="Hide present controls"
-                aria-expanded={true}
-              >
-                <EyeOff className="h-4 w-4" />
-                Hide
-              </button>
-              <button
-                onClick={togglePresentMode}
-                className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3 text-xs font-medium whitespace-nowrap text-white/90 hover:bg-white/10"
-                title="Exit Present Mode (Esc)"
-              >
-                <Minimize2 className="h-3.5 w-3.5" />
-                Exit
-              </button>
-            </div>
+            <PresentToolbar
+              currentPage={currentPage}
+              totalPages={totalPages}
+              tool={presentTool}
+              color={presentColor}
+              colorsOpen={showPresentColors}
+              recording={recording}
+              startingRecording={startingRecording}
+              canUndo={pageStrokes.length > 0}
+              onPrevPage={handlePrevPage}
+              onNextPage={handleNextPage}
+              onSelectTool={(t) => { setPresentTool(t); setShowPresentColors(false); }}
+              onToggleColors={() => setShowPresentColors((v) => !v)}
+              onSelectColor={(c) => { setPresentColor(c); setPresentTool('pen'); setShowPresentColors(false); }}
+              onUndo={() => undoStroke(currentPage)}
+              onRedo={() => redoStroke(currentPage)}
+              onRecord={toggleRecording}
+              onHide={() => { setShowPresentColors(false); setPresentControlsHidden(true); }}
+              onExit={togglePresentMode}
+            />
           )}
         </div>
 

@@ -8,7 +8,11 @@ interface DraggableShowToolsButtonProps {
 
 const BUTTON_SIZE = 52;
 const EDGE_GAP = 12;
-const DRAG_THRESHOLD = 6;
+const DRAG_THRESHOLD = 10;
+// A real finger tap often drifts a few pixels. Anything within this
+// distance on release still counts as a tap, not a drag.
+const TAP_SLOP = 24;
+const TAP_MAX_MS = 700;
 
 function clampPosition(x: number, y: number) {
   return {
@@ -41,6 +45,7 @@ export const DraggableShowToolsButton: React.FC<
     originX: number;
     originY: number;
     moved: boolean;
+    startedAt: number;
   } | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -72,6 +77,7 @@ export const DraggableShowToolsButton: React.FC<
       originX: position.x,
       originY: position.y,
       moved: false,
+      startedAt: Date.now(),
     };
   };
 
@@ -88,8 +94,21 @@ export const DraggableShowToolsButton: React.FC<
   const endDrag = (e: React.PointerEvent<HTMLButtonElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== e.pointerId) return;
-    suppressClickRef.current = drag.moved;
     dragRef.current = null;
+    // Fire on release for a tap instead of waiting for click: with
+    // pointer capture set, some touch browsers never deliver the
+    // follow-up click, and slight finger drift used to mark the tap
+    // as a drag and suppress it entirely (tools never reappeared).
+    const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+    const isTap =
+      e.type === 'pointerup' &&
+      dist <= TAP_SLOP &&
+      Date.now() - drag.startedAt <= TAP_MAX_MS;
+    suppressClickRef.current = true;
+    window.setTimeout(() => {
+      suppressClickRef.current = false;
+    }, 400);
+    if (isTap) onShow();
   };
 
   const handleClick = () => {
@@ -113,7 +132,7 @@ export const DraggableShowToolsButton: React.FC<
       aria-label={label}
       aria-expanded={false}
       title={`${label} (drag to move)`}
-      className="fixed z-40 flex cursor-grab touch-none items-center justify-center rounded-full border border-white/25 bg-slate-900/35 text-white shadow-lg shadow-black/20 backdrop-blur-md transition-colors select-none hover:bg-slate-900/55 active:cursor-grabbing"
+      className="fixed z-50 flex cursor-grab touch-none items-center justify-center rounded-full border border-white/25 bg-slate-900/35 text-white shadow-lg shadow-black/20 backdrop-blur-md transition-colors select-none hover:bg-slate-900/55 active:cursor-grabbing"
       style={{
         left: position.x,
         top: position.y,

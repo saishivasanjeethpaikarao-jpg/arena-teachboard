@@ -14,9 +14,9 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v4-classroom-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v5-strict-facts-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
-const SINGLE_TIMEOUT_MS = 20000;
+const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
 const CACHE_TTL_MS = 24 * 3600 * 1000;
 
@@ -57,7 +57,7 @@ export function lectureAiProviders(env = process.env) {
 const SYSTEM = (n, language = 'hinglish', title = '') =>
   `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order.${title ? ` Chapter title is "${title}" — use exactly this as the chapter name; NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.` : ' NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.'} Each point: multi-line word-by-word speakable script ${language === 'english'
     ? 'in simple ENGLISH ONLY. Every single word must be English: no Hindi, no Hinglish, no Devanagari script (transliterate names into English letters). NEVER start with a Hindi/Hinglish greeting — forbidden words include Namaste, Chaliye, Aaj, Dhyaan, Samjhiye, Boliye, Kijiye, Kahani, Sawaal, Jawab. Start directly in English, e.g. "Students, today we study..."'
-    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. Each point 700-1200 characters; do not write short points.`;
+    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. STRICT: never mention any class, grade, standard, subject name (geography, history, science), exam or board name (SSC, Railway, UPSC, board exam) unless those exact words appear in the slide text. Every number, year and date in your point must be copied from the slide text — never write a number that is not on the slide. If a fact is not on the slide, omit it; do not complete it from your own knowledge. Each point 700-1200 characters; do not write short points.`;
 
 class LectureAiError extends Error {
   constructor(category, provider) {
@@ -97,6 +97,30 @@ export function validatePointLanguage(point, language) {
   if (language !== 'english') return true;
   if (/[\u0900-\u097F]/.test(point)) return false;
   if (HINGLISH_MARKERS.test(point)) return false;
+  return true;
+}
+
+const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|science|mathematics|social science)\s+(class|chapter|lesson|subject)\b|\b(SSC|Railway|UPSC|CHSL|CGL|board exam|competitive exam)\b/i;
+/** Reject points that invent labels or numbers not on the slide
+ * (live v2.23: AI invented Class 6 / geography / exam names and
+ * garbled years). Numbers <= 10 are allowed (option counts, pauses);
+ * every larger number must appear in the slide text or title. */
+export function validatePointFacts(point, slideText, title = '') {
+  const source = `${title} ${slideText || ''}`;
+  const label = point.match(INVENTED_LABELS);
+  if (label && !source.toLowerCase().includes(label[0].toLowerCase().replace(/\s+/g, ' '))) {
+    // Allow the bare word when the slide itself uses it (e.g. SSC header
+    // was stripped client-side, so slide text normally has no exam name).
+    const word = label[0].split(/\s+/)[0].toLowerCase();
+    if (!source.toLowerCase().includes(word)) return false;
+    if (/class|grade|standard/i.test(label[0])) return false;
+  }
+  const sourceNums = new Set((source.match(/\d[\d,]*/g) || []).map((n) => n.replace(/,/g, '')));
+  for (const raw of point.match(/\d[\d,]*/g) || []) {
+    const n = raw.replace(/,/g, '');
+    if (Number(n) <= 10) continue;
+    if (!sourceNums.has(n)) return false;
+  }
   return true;
 }
 
@@ -147,6 +171,9 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
     const points = parsePoints(choice?.message?.content, batch.length, provider.name);
     if (points.some((p) => !validatePointLanguage(p, language))) {
       throw new LectureAiError('language_violation', provider.name);
+    }
+    if (points.some((p, k) => !validatePointFacts(p, batch[k]?.text, title))) {
+      throw new LectureAiError('invented_facts', provider.name);
     }
     return points;
   } finally {
@@ -217,7 +244,7 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', tit
     return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount: total, total, cached: true };
   }
 
-  async function runBatch(items, rotationStart) {
+  async function runBatch(items, rotationStart, emitFailure = true) {
     // items: [{slide,index,key}] — try providers in rotation order.
     const batch = items.map((it) => it.slide);
     const order = providers.map((_, k) => providers[(rotationStart + k) % providers.length]);
@@ -243,11 +270,11 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', tit
     }
     if (items.length > 1) {
       // Retry slide by slide, in parallel, rotated providers.
-      const results = await Promise.all(items.map((it, k) => runBatch([it], rotationStart + k + 1)));
+      const results = await Promise.all(items.map((it, k) => runBatch([it], rotationStart + k + 1, emitFailure)));
       return results.some(Boolean);
     }
     // Single slide failed on every provider: leave null (partial).
-    emit([{ index: items[0].index, point: null }]);
+    if (emitFailure) emit([{ index: items[0].index, point: null }]);
     return false;
   }
 
@@ -275,10 +302,32 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', tit
     while (nextBatch < batches.length) {
       const bi = nextBatch;
       nextBatch += 1;
-      await runBatch(batches[bi], bi);
+      await runBatch(batches[bi], bi, false);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+
+  // Second pass (live v2.23: 7/27 pages failed and stayed Smart):
+  // retry every failed page single, providers reversed, exhausted
+  // (413/429) providers allowed again after a short backoff — Groq's
+  // per-minute window has partly refilled by now.
+  const failed = missing.filter((it) => !points[it.index]);
+  if (failed.length) {
+    log.warn?.(`[lecture-ai] retry pass: ${failed.length} failed page(s)`);
+    await new Promise((r) => setTimeout(r, 6000));
+    exhausted.clear();
+    let nextFailed = 0;
+    async function retryWorker() {
+      while (nextFailed < failed.length) {
+        const fi = nextFailed;
+        nextFailed += 1;
+        await runBatch([failed[fi]], fi + 1, false);
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, failed.length) }, retryWorker));
+    const stillFailed = failed.filter((it) => !points[it.index]);
+    if (stillFailed.length) emit(stillFailed.map((it) => ({ index: it.index, point: null })));
+  }
 
   const aiCount = points.filter(Boolean).length;
   return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount, total };
