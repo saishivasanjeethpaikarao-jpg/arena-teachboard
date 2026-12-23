@@ -569,6 +569,16 @@ const ENGLISH_TEMPLATE: [RegExp, string][] = [
   [/\s+par chalte hain\./g, '.'],
   [/🏁 Closing: Aaj ki class yahi khatm karte hain\. Students ke sawaal lijiye, phir ek line mein poora recap boliye\./g, "🏁 Closing: We end today's class here. Take students' questions, then give the full recap in one line."],
   [/🏁 Closing: Sawaal ke saath chapter ka recap karke class khatm kijiye\./g, '🏁 Closing: End the class with a recap of the chapter along with the question.'],
+  [/\(students pehle khud soch kar jawab bolte hain\)/g, '(students think first, then answer)'],
+  [/\(students ek saath bolte hain\)/g, '(students answer together)'],
+  [/ki sabse important baat kya hai\?/g, '— what is its most important point?'],
+  [/— ek line mein kya yaad rakhna hai\?/g, '— what must you remember in one line?'],
+  [/Aaj ke chapter ki sabse important baat ek line mein boliye\./g, "Say the most important point of today's chapter in one line."],
+  [/Is sawaal ko dhyaan se padhiye\./g, 'Read this question carefully.'],
+  [/Table \(Board work\):/g, 'Table (Board work):'],
+  [/Memory trick: Chain yaad rakhiye —/g, 'Memory trick: Remember this chain —'],
+  [/ — samay /g, ' — time period '],
+  [/, samay /g, ', time period '],
   [/⚠️ Sabse confusing option hai/g, '⚠️ The most confusing option is'],
   [/— kyunki chapter mein iska zikr aata hai, lekin sawaal ka jawab wahi hoga jo PPT mein diya hai\./g, '— because it is mentioned in the chapter, but the answer will be the one given in the PPT.'],
   [/⚠️ Exam trap: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye\./g, '⚠️ Exam trap: While reading the options, match each option with the chapter fact; do not stop at the first option you see.'],
@@ -778,8 +788,8 @@ function keyTerms(lines:string[]):string[]{
 function classify(lines:string[],page:number):SlideKind{
   const j=lines.join(' ');
   if(parseQuestionSlide(lines)) return 'question';
-  if(page===1||lines.length<=3) return 'title';
   if(/क्या-क्या मिलेगा|इस अध्याय में|agenda|contents/i.test(j)) return 'agenda';
+  if(page===1||lines.length<=2) return 'title';
   const dates=j.match(/\d{3,4}\s*[-–—]\s*\d{2,4}/g)||[];
   if(dates.length>=2||/कालक्रम|timeline/i.test(j)) return 'timeline';
   if(/मानचित्र|map|विस्तार/i.test(j)&&lines.length<=8) return 'map';
@@ -895,4 +905,167 @@ export function buildProLecturePlan(slides: SlideText[], language: LectureLangua
     out.push(next?`➡️ Transition: ${chapter&&i===0?'Chapter ki shuruaat ho gayi hai. ':''}Ab agli slide mein **${next.heading}** dekhenge — ye isi kahani ka agla hissa hai.`:'🏁 Closing: Aaj ki class yahi khatm karte hain. Students ke sawaal lijiye, phir ek line mein poora recap boliye.');
     return out.join('\n');
   }), language);
+}
+
+/* ------------------------------------------------------------------ */
+/* Classroom script format (Abhishek Sir format, 23 Dec 2026):       */
+/* TEACHER'S CLASSROOM SCRIPT grouped into topic PARTS across        */
+/* slides. Teacher says (quoted speakable dialogue), Students         */
+/* response, Important facts / Board work bullets, Teacher asks +    */
+/* Expected answer, tables where PPT facts allow, memory trick,      */
+/* exam alert, Examples Q&A, Final Revision Rapid Fire, Closing.     */
+/* Facts only from the PPT. English mode: same structure in English  */
+/* (template localized); Hinglish: simple Hindi + English terms.     */
+/* ------------------------------------------------------------------ */
+
+export interface ClassroomScript {
+  /** One point per PART (panel navigation unit). */
+  points: string[];
+  /** Slide index (0-based) where each part starts, for follow-slide. */
+  partStarts: number[];
+  /** Per-slide segments, so AI points can swap in and re-assemble. */
+  segments: string[];
+}
+
+function tableFromFacts(a: ReturnType<typeof analyzeSlide>): string[] {
+  const rows: string[] = [];
+  let header = '';
+  for (const fact of a.facts) {
+    const dir = fact.match(/^(उत्तर|दक्षिण|पूर्व|पश्चिम|North|South|East|West)[^:：—-]*[:：—-]\s*(.+)$/i);
+    const personYear = fact.match(/^(.{2,40}?)\s*[—-]\s*(\d{4})\s*[—-]\s*(.+)$/);
+    const siteIdentity = fact.match(/^(.{2,35}?)\s*[—:：]\s*(.{4,80})$/);
+    if (dir) { header = '| Direction | Site |'; rows.push(`| ${dir[1]} | ${clean(dir[2])} |`); }
+    else if (personYear) { header = '| Person | Year | Work |'; rows.push(`| ${clean(personYear[1])} | ${personYear[2]} | ${clean(personYear[3])} |`); }
+    else if (siteIdentity && a.kind === 'table') { header = '| Site / Term | Identity |'; rows.push(`| ${clean(siteIdentity[1])} | ${clean(siteIdentity[2])} |`); }
+    if (rows.length >= 6) break;
+  }
+  if (rows.length < 2) return [];
+  return ['Table (Board work):', header, '|---|---|' + (header.split('|').length > 4 ? '---|' : ''), ...rows];
+}
+
+function classroomSegment(slides: SlideText[], i: number): string {
+  const a = analyzeSlide(slides[i].lines, slides[i].page);
+  const page = slides[i].page;
+  if (a.kind === 'question') {
+    const story = buildStoryScriptPlan([slides[i]], 'hinglish')[0];
+    const q = parseQuestionSlide(a.lines);
+    return [
+      `Examples Q&A (Slide ${page}):`,
+      `Teacher says: "${q ? asSentence(q.question) : 'Is sawaal ko dhyaan se padhiye.'}"`,
+      'Students response: (students pehle khud soch kar jawab bolte hain)',
+      story,
+      'Exam alert: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye.',
+    ].join('\n');
+  }
+  const dialogue: string[] = [];
+  dialogue.push(hookFor(a).replace(/^🎯 Hook:\s*/, ''));
+  if (a.facts.length === 0) {
+    dialogue.push('Is slide par photo ya diagram hai. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge.');
+  }
+  a.facts.forEach((fact, fi) => {
+    fact.split(/;\s+|\s+—\s+/).map(clean).filter(Boolean).forEach((clause, ci) => {
+      dialogue.push(ci === 0 ? `${factConnector(fact, fi)} ${asSentence(clause)}` : asSentence(clause));
+    });
+  });
+  const board = [...new Set([...a.terms.slice(0, 4), ...a.dates.slice(0, 3)])].filter(Boolean);
+  const askTerm = a.terms[0] || a.heading;
+  const expected = a.dates[0]
+    ? `${askTerm} — samay ${a.dates[0]}`
+    : (a.facts[0] ? asSentence(a.facts[0]) : askTerm);
+  const chain = [...a.terms.slice(0, 3), ...a.dates.slice(0, 2)].filter(Boolean);
+  const out: string[] = [
+    `Teacher says: "${dialogue.join(' ')}"`,
+    `Students response: (students ek saath bolte hain) "${askTerm}"`,
+    'Important facts (Board work):',
+    ...(board.length ? board.map((b) => `• ${b}`) : [`• ${a.heading}`]),
+    ...tableFromFacts(a),
+    `Teacher asks: "${askTerm} ki sabse important baat kya hai?"`,
+    `Expected answer: ${expected}`,
+  ];
+  if (chain.length >= 2) out.push(`Memory trick: Chain yaad rakhiye — **${chain.join(' → ')}**. Students se ye chain ek saath bulwaiye.`);
+  out.push(trapFor(a).replace('⚠️ Exam trap:', 'Exam alert:'));
+  out.push(doubtFor(a).replace('❓ Student doubt check: Poochhiye —', 'Teacher asks:'));
+  return out.join('\n');
+}
+
+
+function rapidFireAndClosing(slides: SlideText[], language: LectureLanguage): string {
+  const lines: string[] = ['Final Revision — Rapid Fire:'];
+  let count = 0;
+  for (const slide of slides) {
+    const a = analyzeSlide(slide.lines, slide.page);
+    if (a.kind === 'question') {
+      const q = parseQuestionSlide(a.lines);
+      if (q && q.answer) {
+        lines.push(`Teacher asks: "${asSentence(q.question)}"`);
+        lines.push(`Expected answer: ${asSentence(q.answer)}`);
+        count += 1;
+      }
+    }
+    if (count >= 5) break;
+  }
+  if (count < 5) {
+    for (const slide of slides) {
+      const a = analyzeSlide(slide.lines, slide.page);
+      if (a.kind === 'question' || a.kind === 'title' || a.kind === 'agenda') continue;
+      const term = a.terms[0];
+      if (!term) continue;
+      lines.push(`Teacher asks: "${term} — ek line mein kya yaad rakhna hai?"`);
+      lines.push(`Expected answer: ${a.dates[0] ? `${term}, samay ${a.dates[0]}` : (a.facts[0] ? asSentence(a.facts[0]) : term)}`);
+      count += 1;
+      if (count >= 5) break;
+    }
+  }
+  if (count === 0) lines.push('Teacher asks: "Aaj ke chapter ki sabse important baat ek line mein boliye."');
+  lines.push(
+    language === 'english'
+      ? 'Closing statement: "That is the full chapter. Revise the board-work points once tonight, and bring your doubts in the next class. Thank you, students."'
+      : 'Closing statement: "Ye raha poora chapter. Aaj raat board-work wale points ek baar revise kar lijiye, aur apne doubts agli class mein laaiye. Dhanyavaad, students."',
+  );
+  return lines.join('\n');
+}
+
+/**
+ * Per-page assembly (Shiv clarification 23 Dec 2026): one point per
+ * PPT page, direct speakable classroom script for THAT page, page
+ * sync preserved. Part/topic header per page; script header on page
+ * 1; Final Revision Rapid Fire + Closing on the last page.
+ */
+export function assembleClassroomParts(
+  segments: string[],
+  slides: SlideText[],
+  language: LectureLanguage = 'hinglish',
+  fileName?: string | null,
+): ClassroomScript {
+  const chapter = chapterTitle(slides, fileName);
+  const points = slides.map((slide, i) => {
+    const a = analyzeSlide(slide.lines, slide.page);
+    const topic = i === 0
+      ? `Introduction — ${chapter || a.heading}`
+      : a.kind === 'question' ? 'Examples Q&A' : a.heading;
+    const head: string[] = [];
+    if (i === 0) {
+      head.push(
+        "TEACHER'S CLASSROOM SCRIPT",
+        `Chapter: ${chapter}`,
+        'Target audience: Students (exam preparation)',
+        `Language: ${language === 'english' ? 'English only' : 'Hinglish (simple Hindi + English terminology)'}`,
+        'Style: Interactive classroom — direct speakable lines, page by page',
+        '',
+      );
+    }
+    head.push(`PART ${i + 1} — ${topic} (Slide ${slide.page})`);
+    const tail = i === slides.length - 1 ? `\n\n${rapidFireAndClosing(slides, language)}` : '';
+    return localizePlan([`${head.join('\n')}\n${segments[i] || ''}${tail}`], language)[0];
+  });
+  return { points, partStarts: slides.map((_, i) => i), segments };
+}
+
+export function buildClassroomScript(
+  slides: SlideText[],
+  language: LectureLanguage = 'hinglish',
+  fileName?: string | null,
+): ClassroomScript {
+  const segments = slides.map((_, i) => classroomSegment(slides, i));
+  return assembleClassroomParts(segments, slides, language, fileName);
 }

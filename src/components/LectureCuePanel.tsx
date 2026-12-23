@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import type { PDFDocProxy } from '../lib/pdfRenderer';
 import {
-  buildProLecturePlan,
+  buildClassroomScript,
+  assembleClassroomParts,
   estimateSpeakingSeconds,
   requestAiLecturePlanStreaming,
   extractSlideTexts,
@@ -23,7 +24,7 @@ import {
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 6;
+const PLAN_VERSION = 7;
 
 interface StoredCue {
   points: string[];
@@ -203,7 +204,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         // Smart Plan immediately (usable in seconds), then AI points
         // swap in progressively as server batches land. Partial AI is
         // kept and labelled honestly; never an all-or-nothing wait.
-        const smart = buildProLecturePlan(slides, language, fileName);
+        const smartScript = buildClassroomScript(slides, language, fileName);
+        const smart = smartScript.points;
         if (!smart.length) throw new Error('Empty lecture plan');
         if (cancelled || generatingForRef.current !== genKey) return;
         setPendingReplaceKey('');
@@ -227,11 +229,11 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             onProgress: (done, total, updates) => {
               if (cancelled || generatingForRef.current !== genKey) return;
               setAiProgress({ done, total });
+              for (const u of updates) if (u.point && u.index >= 0 && u.index < smartScript.segments.length) smartScript.segments[u.index] = u.point;
+              const merged = assembleClassroomParts(smartScript.segments, slides, language, fileName).points;
               setState((st) => {
                 if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
-                const pts = [...st.points];
-                for (const u of updates) if (u.point && u.index >= 0 && u.index < pts.length) pts[u.index] = u.point;
-                return { ...st, points: pts };
+                return { ...st, points: merged };
               });
             },
           });
@@ -240,7 +242,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         setAiProgress(null);
         if (ai && ai.aiCount > 0) {
           setState((st) => {
-            const pts = smart.map((sp, i) => ai!.points[i] || sp);
+            const segs = smartScript.segments.map((sp, i) => ai!.points[i] || sp);
+            const pts = assembleClassroomParts(segs, slides, language, fileName).points;
             return {
               ...st,
               points: pts,
@@ -350,9 +353,9 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   const sourceLabel = useMemo(() => {
     if (generating && aiProgress) return en ? `AI Pro building… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready)` : `AI Pro ban raha hai… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready hai)`;
     if (generating) return en ? 'Building your plan…' : 'Plan ban raha hai…';
-    if (source === 'ai') return en ? 'AI Pro Lecture Plan • from PPT facts' : 'AI Pro Lecture Plan • PPT facts se';
-    if (source === 'mixed') return en ? `AI Pro + Smart Plan • ${state.aiCount ?? ''}/${points.length} slides AI` : `AI Pro + Smart Plan • ${state.aiCount ?? ''}/${points.length} slides AI`;
-    if (source === 'auto') return en ? 'Smart Plan • story script from the PPT' : 'Smart Plan • PPT samajh kar kahani script';
+    if (source === 'ai') return en ? 'AI Classroom Script • per PPT page' : 'AI Classroom Script • har PPT page ke hisab se';
+    if (source === 'mixed') return en ? `AI + Smart Classroom Script • ${state.aiCount ?? ''}/${points.length} pages AI` : `AI + Smart Classroom Script • ${state.aiCount ?? ''}/${points.length} pages AI`;
+    if (source === 'auto') return en ? 'Smart Classroom Script • per PPT page' : 'Smart Classroom Script • har PPT page ke hisab se';
     if (source === 'manual') return en ? 'Your own plan' : 'Aapka apna plan';
     return en ? 'Write your plan here before class' : 'Class se pehle plan yahan likhiye';
   }, [generating, source, en, aiProgress, state.aiCount, points.length]);
