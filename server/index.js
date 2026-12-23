@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.32.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.33.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env

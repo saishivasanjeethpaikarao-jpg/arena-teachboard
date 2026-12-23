@@ -43,6 +43,9 @@ interface StoredCue {
   /** Language the stored auto/AI points were generated in. */
   planLanguage?: LectureLanguage;
   aiCount?: number;
+  /** Raw AI point per slide (null = not landed yet): accumulation
+   * across opens so aiCount never resets (live v2.32: 4/27). */
+  aiPoints?: (string | null)[];
 }
 
 interface LectureCuePanelProps {
@@ -97,6 +100,7 @@ function loadStored(code: string): StoredCue {
       language: parsed.language === 'english' ? 'english' : 'hinglish',
       planLanguage: parsed.planLanguage === 'english' || parsed.planLanguage === 'hinglish' ? parsed.planLanguage : undefined,
       aiCount: typeof parsed.aiCount === 'number' ? parsed.aiCount : undefined,
+      aiPoints: staleAuto || !Array.isArray(parsed.aiPoints) ? undefined : parsed.aiPoints.map((p) => (typeof p === 'string' && p ? p : null)),
     };
   } catch {
     return fallback;
@@ -224,32 +228,42 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         if (!smart.length) throw new Error('Empty lecture plan');
         if (cancelled || generatingForRef.current !== genKey) return;
         setPendingReplaceKey('');
-        setAiProgress({ done: 0, total: slides.length });
+        // Seed from previously landed AI pages (same deck+language):
+        // progress/aiCount start from there, never reset to 0.
+        const seedAi = (current.fileKey === fileKey && (current.planLanguage ?? 'hinglish') === language && current.planVersion === PLAN_VERSION)
+          ? (current.aiPoints || []) : [];
+        const progressAiSeed = new Map<number, string>();
+        seedAi.forEach((pt, i) => { if (pt && i < smartScript.segments.length) { smartScript.segments[i] = pt; progressAiSeed.set(i, pt); } });
+        const seededPoints = progressAiSeed.size
+          ? assembleClassroomParts(smartScript.segments, slides, language, fileName).points : smart;
+        setAiProgress({ done: progressAiSeed.size, total: slides.length });
         setState((st) => ({
           ...st,
-          points: smart,
+          points: seededPoints,
           index: Math.min(Math.max(currentPage - 1, 0), Math.max(smart.length - 1, 0)),
           open: true,
-          source: 'auto',
-          aiCount: 0,
+          source: progressAiSeed.size ? 'mixed' : 'auto',
+          aiCount: progressAiSeed.size,
+          aiPoints: slides.map((_, i) => progressAiSeed.get(i) || null),
           planVersion: PLAN_VERSION,
           planLanguage: language,
           fileKey,
           clearedForFileKey: undefined,
         }));
         let ai: Awaited<ReturnType<typeof requestAiLecturePlanStreaming>> = null;
-        const progressAi = new Map<number, string>();
+        const progressAi = new Map<number, string>(progressAiSeed);
         try {
           ai = await requestAiLecturePlanStreaming(slides, language, {
             fileName,
+            existingPoints: slides.map((_, i) => progressAiSeed.get(i) || null),
             onProgress: (done, total, updates) => {
               if (cancelled || generatingForRef.current !== genKey) return;
-              setAiProgress({ done, total });
+              setAiProgress((prev) => ({ done: Math.max(prev?.done || 0, done, progressAi.size), total }));
               for (const u of updates) if (u.point && u.index >= 0 && u.index < smartScript.segments.length) { smartScript.segments[u.index] = u.point; progressAi.set(u.index, u.point); }
               const merged = assembleClassroomParts(smartScript.segments, slides, language, fileName).points;
               setState((st) => {
                 if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
-                return { ...st, points: merged, source: progressAi.size >= slides.length ? 'ai' : progressAi.size ? 'mixed' : st.source, aiCount: progressAi.size };
+                return { ...st, points: merged, source: progressAi.size >= slides.length ? 'ai' : progressAi.size ? 'mixed' : st.source, aiCount: progressAi.size, aiPoints: slides.map((_, i) => progressAi.get(i) || null) };
               });
             },
           });
@@ -270,6 +284,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
               points: pts,
               source: ai!.aiCount >= slides.length ? 'ai' : 'mixed',
               aiCount: ai!.aiCount,
+              aiPoints: ai!.points,
               planVersion: PLAN_VERSION,
               planLanguage: language,
               fileKey,

@@ -12,3 +12,11 @@ assert(client.includes('undoneIdsRef.current.has(stroke.id)'), 'client ignores u
 assert(server.includes('if (room.undoneStrokeIds?.[stroke.id]) return;'), 'server neither stores nor broadcasts undone stroke');
 assert(server.includes('delete room.undoneStrokeIds[restored.id]'), 'redo clears tombstone');
 console.log('PASS undo locked slide: sync strokeId, tombstone guard client+server, redo clears');
+// v2.33: Undo enabled after draw on any (locked/non-current) page
+import { readFileSync as rf } from 'node:fs';
+const laptop = rf(new URL('../src/pages/LaptopRoom.tsx', import.meta.url), 'utf8');
+const phone = rf(new URL('../src/pages/PhoneRoom.tsx', import.meta.url), 'utf8');
+assert(laptop.includes('canUndo={undoPage > 0}'), 'laptop undo any page');
+assert(phone.includes('disabled={undoPage === 0}'), 'phone undo any page');
+assert(client.includes('Merge, never overwrite optimistic local strokes'), 'room-state merge keeps optimistic stroke');
+console.log('PASS v2.33 undo enabled after draw on locked/non-current page');

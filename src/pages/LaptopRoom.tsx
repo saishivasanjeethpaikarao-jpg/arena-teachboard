@@ -1133,6 +1133,16 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   }
 
   const pageStrokes = roomState?.strokesByPage[String(currentPage)] || [];
+  // Undo targets the latest stroke on ANY page: drawing on a visible
+  // locked slide that is not currentPage left Undo disabled.
+  const undoPage = (() => {
+    if (pageStrokes.length) return currentPage;
+    let bestPage = 0; let bestAt = -1;
+    for (const [key, list] of Object.entries(roomState?.strokesByPage || {})) {
+      for (const s of list) { const at = Number(String(s.id).split('-')[0]) || 0; if (at >= bestAt) { bestAt = at; bestPage = Number(key); } }
+    }
+    return bestPage;
+  })();
   const activeRemoteList = Object.values(remoteActiveStrokes)
     .filter((entry) => entry.page === currentPage)
     .map((entry) => entry.stroke);
@@ -1840,7 +1850,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               styleOpen={showPresentStyle}
               recording={recording}
               startingRecording={startingRecording}
-              canUndo={pageStrokes.length > 0}
+              canUndo={undoPage > 0}
               canRedo={(roomState?.redoCountByPage?.[String(currentPage)] || 0) > 0}
               onPrevPage={handlePrevPage}
               onNextPage={handleNextPage}
@@ -1848,7 +1858,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               onToggleStyle={() => setShowPresentStyle((v) => !v)}
               onUpdateSettings={updateToolSettings}
               onPickColor={pickPresentColor}
-              onUndo={() => undoStroke(currentPage)}
+              onUndo={() => undoPage && undoStroke(undoPage)}
               onRedo={() => redoStroke(currentPage)}
               onRecord={toggleRecording}
               onHide={() => { setShowPresentStyle(false); setPresentControlsHidden(true); }}

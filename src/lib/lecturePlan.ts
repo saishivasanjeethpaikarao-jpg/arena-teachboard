@@ -456,9 +456,15 @@ export interface AiPlanResult {
 export async function requestAiLecturePlanStreaming(
   slides: SlideText[],
   language: LectureLanguage = 'hinglish',
-  opts: { fileName?: string | null; onProgress?: (done: number, total: number, updates: { index: number; point: string | null }[]) => void } = {},
+  opts: { fileName?: string | null; existingPoints?: (string | null)[]; onProgress?: (done: number, total: number, updates: { index: number; point: string | null }[]) => void } = {},
 ): Promise<AiPlanResult | null> {
-  const payload = slides.map((s) => ({ page: s.page, text: readableLines(s.lines).join('\n').slice(0, 900) }));
+  // Accumulation (v2.33): pages already landed in a previous open are
+  // kept client-side and NOT re-requested — only missing pages go to
+  // the server, so aiCount fills in instead of resetting (live 4/27).
+  const existing = slides.map((_, i) => opts.existingPoints?.[i] || null);
+  const missingIdx = slides.map((_, i) => i).filter((i) => !existing[i]);
+  if (!missingIdx.length) return { points: existing, aiCount: existing.filter(Boolean).length };
+  const payload = missingIdx.map((i) => ({ page: slides[i].page, text: readableLines(slides[i].lines).join('\n').slice(0, 900) }));
   const title = chapterTitle(slides, opts.fileName);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 210000);
@@ -481,18 +487,20 @@ export async function requestAiLecturePlanStreaming(
     // a stream error/timeout/end without a final event still returns
     // the AI pages that already landed (live v2.24: 14/27 progress
     // then Smart label with no aiCount).
-    const partial: (string | null)[] = new Array(slides.length).fill(null);
+    const partial: (string | null)[] = [...existing];
     const handleLine = (line: string): boolean => {
       if (!line.trim()) return false;
       let msg: any;
       try { msg = JSON.parse(line); } catch { return false; }
       if (msg.type === 'progress' && Array.isArray(msg.updates)) {
-        const updates = msg.updates.map((u: any) => ({ index: Number(u.index), point: sanitize(u.point) }));
+        const updates = msg.updates.map((u: any) => ({ index: missingIdx[Number(u.index)] ?? -1, point: sanitize(u.point) }));
         for (const u of updates) if (u.point && u.index >= 0 && u.index < partial.length) partial[u.index] = u.point;
-        opts.onProgress?.(Number(msg.done) || 0, Number(msg.total) || slides.length, updates);
+        // done = total AI landed incl. previously accumulated pages.
+        opts.onProgress?.(partial.filter(Boolean).length, slides.length, updates);
       } else if (msg.type === 'final' && Array.isArray(msg.points)) {
-        const points = msg.points.map(sanitize);
-        for (let i = 0; i < partial.length; i++) if (!points[i] && partial[i]) points[i] = partial[i];
+        const raw = msg.points.map(sanitize);
+        const points: (string | null)[] = [...partial];
+        raw.forEach((pt: string | null, k: number) => { if (pt && missingIdx[k] !== undefined) points[missingIdx[k]] = pt; });
         final = { points, aiCount: points.filter(Boolean).length };
       } else if (msg.type === 'error') {
         return true;

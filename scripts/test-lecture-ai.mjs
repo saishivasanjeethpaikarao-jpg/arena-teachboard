@@ -269,3 +269,34 @@ clearLectureAiCache();
   console.log(`PASS v2.32 budget: partial ${r.aiCount}/9 returned in ${elapsed}ms (no retry-pass hang)`);
 }
 console.log('SEQUENTIAL-PACING PASS all');
+// v2.33 accumulation: normalized cache key, monotonic progress, actual provider log
+clearLectureAiCache();
+{
+  const slides = [{ page: 1, text: 'Harappa   1921\n\n  Daya Ram Sahni' }, { page: 2, text: 'Mohenjodaro 1922' }];
+  const mock = async (url, opts) => ok(Array.from({ length: batchN(opts) }, () => 'Teacher says: "yeh hai us samay ki baat, hum aaj isko samjhenge."'));
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, paceMs: 0 });
+  assert(r.aiCount === 2, 'v233 first');
+  let calls = 0;
+  const variant = [{ page: 1, text: 'Harappa 1921\nDaya Ram Sahni' }, { page: 2, text: '  Mohenjodaro   1922 ' }];
+  const r2 = await generateAiLecturePlan({ slides: variant, env, fetchFn: async () => { calls += 1; return fail(500); }, log: quiet, paceMs: 0 });
+  assert(r2.aiCount === 2 && calls === 0, `normalized cache key calls=${calls}`);
+  console.log('PASS v2.33 normalized cache key: whitespace variant = 0 provider calls');
+}
+clearLectureAiCache();
+{
+  const logs = [];
+  const slides = Array.from({ length: 6 }, (_, i) => ({ page: i + 1, text: `mono fact ${i} 1921` }));
+  let n = 0;
+  const mock = async (url, opts) => {
+    n += 1;
+    if (n <= 2) return { ok: false, status: 429, headers: { get: () => '1' }, text: async () => JSON.stringify({ error: { code: 'rate_limit_exceeded', message: 'TPM limit' } }) };
+    return ok(Array.from({ length: batchN(opts) }, () => 'Teacher says: "mono 1921 hai."'));
+  };
+  const progress = [];
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: { warn: (m) => logs.push(String(m)) }, paceMs: 0, onProgress: (p) => progress.push(p.done) });
+  assert(progress.every((d, i) => i === 0 || d >= progress[i - 1]), `progress monotonic ${progress}`);
+  assert(progress[progress.length - 1] === r.aiCount, `progress ends aiCount ${progress} vs ${r.aiCount}`);
+  assert(logs.some((l) => l.includes('rate_limit_exceeded') && l.includes('model=')), `actual provider log: ${logs.join(' | ')}`);
+  assert(logs.some((l) => l.includes('cacheHits=')), 'cache start log');
+  console.log(`PASS v2.33 progress monotonic ${progress.join(',')} aiCount=${r.aiCount}, actual provider error logged`);
+}

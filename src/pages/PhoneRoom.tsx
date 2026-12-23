@@ -244,6 +244,16 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   const currentPage = roomState?.currentPage || 1;
   const totalPages = pdf?.numPages || roomState?.totalPages || 0;
   const pageStrokes = roomState?.strokesByPage[String(currentPage)] || [];
+  // Undo targets the latest stroke on ANY page: drawing on a visible
+  // locked slide that is not currentPage left Undo disabled.
+  const undoPage = (() => {
+    if (pageStrokes.length) return currentPage;
+    let bestPage = 0; let bestAt = -1;
+    for (const [key, list] of Object.entries(roomState?.strokesByPage || {})) {
+      for (const s of list) { const at = Number(String(s.id).split('-')[0]) || 0; if (at >= bestAt) { bestAt = at; bestPage = Number(key); } }
+    }
+    return bestPage;
+  })();
   const redoCount = roomState?.redoCountByPage?.[String(currentPage)] || 0;
   const canvasSettings = roomState?.canvasSettings || {
     pattern: 'grid' as const,
@@ -844,9 +854,9 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             <button
               onClick={() => {
                 hapticTap();
-                undoStroke(currentPage);
+                if (undoPage) undoStroke(undoPage);
               }}
-              disabled={pageStrokes.length === 0}
+              disabled={undoPage === 0}
               aria-label="Undo last stroke"
               title="Undo"
               className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"

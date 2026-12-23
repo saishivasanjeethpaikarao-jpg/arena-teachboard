@@ -154,7 +154,19 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
     socket.on('room-state', (state: RoomState) => {
       socketStateSeen = true;
-      setRoomState(state);
+      // Merge, never overwrite optimistic local strokes: a room-state
+      // landing before the server stored our stroke-end wiped it and
+      // Undo stayed disabled after drawing (locked slide).
+      setRoomState((prev) => {
+        if (!prev) return state;
+        const merged: RoomState['strokesByPage'] = { ...state.strokesByPage };
+        for (const [key, list] of Object.entries(prev.strokesByPage || {})) {
+          const serverList = merged[key] || [];
+          const extra = list.filter((s) => !undoneIdsRef.current.has(s.id) && !serverList.some((x) => x.id === s.id));
+          if (extra.length) merged[key] = [...serverList, ...extra];
+        }
+        return { ...state, strokesByPage: merged };
+      });
       if (state.recordingState) setRecordingState(state.recordingState);
       if (typeof state.present === 'boolean') setRemotePresent(state.present);
       if (state.viewport && Date.now() - lastLocalViewportAtRef.current >= 250) {

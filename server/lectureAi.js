@@ -13,6 +13,9 @@
 // (partial AI + Smart for the rest, honestly labelled) instead of a
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 export const LECTURE_AI_CACHE_VERSION = 'v11-lean-prompt-2026-12-23';
 const BATCH_TIMEOUT_MS = 20000;
@@ -30,13 +33,42 @@ const CACHE_TTL_MS = 7 * 24 * 3600 * 1000;
 // + next-slide heading (transition context). Bumping
 // LECTURE_AI_CACHE_VERSION invalidates every old cached point.
 const slideCache = new Map(); // key -> {point, provider, at}
+// Persisted cache (v2.33): in-memory-only cache was wiped on every
+// deploy/restart, so landed AI pages never accumulated across opens
+// (live v2.32: aiCount back to 4/27). Disk file survives restarts;
+// client-side aiPoints accumulation survives deploys.
+const CACHE_FILE = process.env.TEACHBOARD_AI_CACHE_FILE ||
+  join(dirname(fileURLToPath(import.meta.url)), 'data', 'lecture-ai-cache.json');
+try {
+  const saved = JSON.parse(readFileSync(CACHE_FILE, 'utf8'));
+  for (const [k, v] of Object.entries(saved || {})) {
+    if (v?.point && Date.now() - (v.at || 0) < CACHE_TTL_MS) slideCache.set(k, v);
+  }
+} catch { /* no cache file yet */ }
+let cacheSaveTimer = null;
+function persistCache() {
+  if (cacheSaveTimer) return;
+  cacheSaveTimer = setTimeout(() => {
+    cacheSaveTimer = null;
+    try {
+      mkdirSync(dirname(CACHE_FILE), { recursive: true });
+      writeFileSync(CACHE_FILE, JSON.stringify(Object.fromEntries(slideCache)));
+    } catch { /* cache persistence is best-effort */ }
+  }, 500);
+  cacheSaveTimer.unref?.();
+}
 export function clearLectureAiCache() { slideCache.clear(); }
+export function lectureAiCacheSize() { return slideCache.size; }
+/** Normalized key text: extraction whitespace/line-break jitter between
+ * opens must not change the key (cache never accumulated). */
+export function normalizeSlideTextForCache(text) {
+  return String(text || '').normalize('NFC')
+    .split('\n').map((l) => l.replace(/\s+/g, ' ').trim()).filter(Boolean)
+    .join('\n').slice(0, 900);
+}
 function slideCacheKey(slide, language) {
-  // Reuse across decks/rooms/title-extraction changes: same slide text
-  // + language = same point. (Title/next-heading in the key caused
-  // needless misses; transition wording is assembled client-side.)
   return createHash('sha256')
-    .update(`${LECTURE_AI_CACHE_VERSION}\n${language}\n${String(slide?.text || '').slice(0, 900)}`)
+    .update(`${LECTURE_AI_CACHE_VERSION}\n${language}\n${normalizeSlideTextForCache(slide?.text)}`)
     .digest('hex');
 }
 
@@ -305,6 +337,16 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
       const err = new LectureAiError(`http_${res.status}`, provider.name);
       const ra = Number(res.headers?.get?.('retry-after'));
       if (Number.isFinite(ra) && ra > 0) err.retryAfterMs = Math.min(ra * 1000, 60000);
+      // Actual provider error (code/message only, sanitized, no key):
+      // category-only logs could not distinguish TPM 429 vs quota vs
+      // model errors when aiCount collapsed live.
+      try {
+        const bodyText = typeof res.text === 'function' ? await res.text() : '';
+        const parsed = JSON.parse(bodyText || '{}');
+        const detail = String(parsed?.error?.code || parsed?.error?.type || parsed?.error?.message || bodyText || '')
+          .replace(/[^\w .:\/-]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+        if (detail) err.detail = detail;
+      } catch { /* body unreadable: category log still fires */ }
       throw err;
     }
     let data;
@@ -366,11 +408,12 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   const stats = { cacheHits: 0, providerCalls: 0, rateLimited: 0 }; const bump=(k)=>{stats[k]=(stats[k]||0)+1};
   const deadline = startedAt + budgetMs;
   const overBudget = () => Date.now() > deadline;
-  let done = 0;
-
+  // Progress = AI pages landed so far. Failures/retry emits must NOT
+  // inflate then reset it (live: progress jumped then restarted).
+  const landed = new Set();
   const emit = (updates) => {
-    done += updates.length;
-    try { onProgress?.({ done, total, updates }); } catch { /* progress is best-effort */ }
+    for (const u of updates) if (u.point) landed.add(u.index);
+    try { onProgress?.({ done: landed.size, total, updates }); } catch { /* progress is best-effort */ }
   };
 
   // Per-slide cache first: cached slides complete instantly.
@@ -387,6 +430,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
       missing.push({ slide, index: i, key });
     }
   });
+  log.warn?.(`[lecture-ai] start total=${total} cacheHits=${stats.cacheHits} cacheSize=${slideCache.size} missing=${missing.length} providers=${providers.map((p) => p.name + ':' + p.model).join(',')}`);
   if (cachedUpdates.length) emit(cachedUpdates);
   if (!missing.length) {
     return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount: total, total, cached: true };
@@ -431,7 +475,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         const updates = valid.map((it) => {
           const pt = pts[items.indexOf(it)];
           points[it.index] = pt;
-          slideCache.set(it.key, { point: pt, provider: provider.name, at: Date.now() });
+          slideCache.set(it.key, { point: pt, provider: provider.name, at: Date.now() }); persistCache();
           return { index: it.index, point: pt };
         });
         emit(updates);
@@ -449,7 +493,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         lastError = err;
         const category = err?.category || 'unknown';
         bump(`${provider.name}:${category}`);
-        log.warn?.(`[lecture-ai] provider=${provider.name} category=${category} slides=${batch.map((s) => s?.page).join(',')}`);
+        log.warn?.(`[lecture-ai] provider=${provider.name} model=${provider.model} category=${category} detail=${JSON.stringify(err?.detail || '')} retryAfterMs=${err?.retryAfterMs || 0} slides=${batch.map((s) => s?.page).join(',')}`);
         if (category === 'http_413') exhausted.add(provider.name);
         if (category === 'http_429') {
           stats.rateLimited += 1;
