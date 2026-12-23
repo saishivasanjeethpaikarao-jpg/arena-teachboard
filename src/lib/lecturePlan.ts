@@ -283,11 +283,12 @@ export function isGarbledText(s: string): boolean {
  */
 export function stripHeaderNoise(s: string): string {
   let t = clean(s);
+  t = t.replace(/\bABHI(?:\s+SSC)?\s+ACADEMY\b[^|]*/gi, ' ');
   t = t.replace(/प्राचीन इतिहास\s*[•|]?\s*/g, ' ');
   t = t.replace(/\bHISTORY\b\s*[•|]?\s*/gi, ' ');
   t = t.replace(/पेज\s*\d+\s*\/\s*\d+/g, ' ');
-  t = t.replace(/\bSSC\s*[/+]\s*Railway(?:\s+GK(?:\s*[/+]?\s*GS)?)?\s*\d*\b/gi, ' ');
-  t = t.replace(/\bABHI SSC ACADEMY\b[^|]*/gi, ' ');
+  t = t.replace(/\b(?:SSC|Railway|GK|GS)(?:\s*[/+&]\s*(?:SSC|Railway|GK|GS))*\b\s*\d*\b/gi, ' ');
+  t = t.replace(/\bSSC\s+Railway\b\s*\d*/gi, ' ');
   t = t.replace(/Ask Your Query:[^|]*/gi, ' ');
   t = t.replace(/[\w.]+@gmail\.com/gi, ' ');
   t = clean(t.replace(/\s*[•|]\s*(?=[•|]|$)/g, ' ').replace(/^[•|]\s*/, ''));
@@ -397,6 +398,70 @@ export async function requestAiLecturePlan(slides: SlideText[], language: Lectur
   const points = data.points.map((p) => String(p).split('\n').map(sanitizeCueText).filter(Boolean).join('\n').slice(0, 2500));
   if (points.some((point) => !point)) return null;
   return points;
+}
+
+
+export interface AiPlanResult {
+  /** AI point per slide, null where AI failed (keep Smart Plan). */
+  points: (string | null)[];
+  aiCount: number;
+}
+
+/**
+ * Streaming AI plan: server sends NDJSON progress as batches land.
+ * onProgress receives sanitized per-slide updates so the panel can
+ * swap Smart points for AI points progressively. Returns null when
+ * AI is not configured / produced nothing.
+ */
+export async function requestAiLecturePlanStreaming(
+  slides: SlideText[],
+  language: LectureLanguage = 'hinglish',
+  opts: { fileName?: string | null; onProgress?: (done: number, total: number, updates: { index: number; point: string | null }[]) => void } = {},
+): Promise<AiPlanResult | null> {
+  const payload = slides.map((s) => ({ page: s.page, text: readableLines(s.lines).join('\n').slice(0, 900) }));
+  const title = chapterTitle(slides, opts.fileName);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 150000);
+  try {
+    const res = await fetch('/api/lecture-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/x-ndjson' },
+      body: JSON.stringify({ slides: payload, language, title }),
+      signal: controller.signal,
+    });
+    if (res.status === 501) return null;
+    if (!res.ok || !res.body) throw new Error(`Lecture plan request failed (${res.status})`);
+    const sanitize = (pt: unknown) =>
+      typeof pt === 'string' ? pt.split('\n').map(sanitizeCueText).filter(Boolean).join('\n').slice(0, 2500) || null : null;
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let final: AiPlanResult | null = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() || '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let msg: any;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.type === 'progress' && Array.isArray(msg.updates)) {
+          opts.onProgress?.(Number(msg.done) || 0, Number(msg.total) || slides.length,
+            msg.updates.map((u: any) => ({ index: Number(u.index), point: sanitize(u.point) })));
+        } else if (msg.type === 'final' && Array.isArray(msg.points)) {
+          const points = msg.points.map(sanitize);
+          final = { points, aiCount: points.filter(Boolean).length };
+        } else if (msg.type === 'error') {
+          return final && final.aiCount ? final : null;
+        }
+      }
+    }
+    return final && final.aiCount ? final : null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export function parsePlanText(text: string): string[] {
@@ -685,8 +750,12 @@ export function formatSpeakingTime(seconds: number): string {
   return sec ? `lagbhag ${m} minute ${sec} second` : `lagbhag ${m} minute`;
 }
 
-const numbersIn = (lines: string[]) =>
-  [...new Set(lines.flatMap((l) => l.match(/\b\d[\d,./-]*\b/g) || []))].slice(0, 8);
+const numbersIn = (lines: string[]) => {
+  const rangeParts = new Set(lines.flatMap((l) => [...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap((m) => [m[1], m[2]])));
+  return [...new Set(lines.flatMap((l) => l.match(/\b\d[\d,./-]*\b/g) || []))]
+    .filter((n) => !rangeParts.has(n))
+    .slice(0, 8);
+};
 
 /* Intelligent deterministic engine v2 (22 Dec 2026): reads what kind
    of slide this is and what its facts mean to each other — dates,
@@ -695,7 +764,7 @@ const numbersIn = (lines: string[]) =>
    PPT facts, still not AI, never labelled AI. */
 type SlideKind = 'title'|'agenda'|'timeline'|'table'|'question'|'map'|'definition'|'cause'|'comparison'|'facts';
 const DATE_RE = /\b\d{3,4}\s*(?:[-–—]\s*\d{2,4})?\s*(?:ई\.पू\.|ईसा|BCE|BC|CE|ई\.)?/g;
-const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|CC BY|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC \+ Railway GK|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
+const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|CC BY|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC|Railway|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
 function keyTerms(lines:string[]):string[]{
   const terms:string[]=[];
   for(const l of lines){
@@ -774,9 +843,32 @@ function doubtFor(a:ReturnType<typeof analyzeSlide>):string{
     :`${a.terms[0]||a.heading} ki sabse important baat kya thi — ek student bol kar bataye?`;
   return `❓ Student doubt check: Poochhiye — "${q}" [Rukiye — jawab ka wait kijiye]`;
 }
-export function buildProLecturePlan(slides: SlideText[], language: LectureLanguage = 'hinglish'): string[] {
+
+/**
+ * Chapter title for hooks/AI prompt: first real title line of slide 1
+ * (never a running header like SSC/Railway/HISTORY), else the file
+ * name cleaned up. Periods stay in the facts, full range.
+ */
+export function chapterTitle(slides: SlideText[], fileName?: string | null): string {
+  const first = slides[0] ? readableLines(slides[0].lines).filter((l) => !isNoise(l)) : [];
+  const candidate = first.find(
+    (l) => l.length >= 8 && l.length <= 90 && !/^[▸•\-*★]/.test(l) && !/\d{3,4}\s*[-–—]\s*\d{2,4}/.test(l) && !/(SSC|Railway|HISTORY|GK|GS|academy)/i.test(l),
+  );
+  if (candidate) return candidate;
+  if (fileName) {
+    const cleaned = clean(
+      fileName.replace(/\.(pdf|pptx?|key)$/i, '').replace(/[_-]+/g, ' ').replace(/\b(chapter|ch|unit|part)\s*\d+\b/gi, '').replace(/\s+/g, ' '),
+    );
+    if (cleaned.length >= 4) return cleaned;
+  }
+  return first[0] || '';
+}
+
+export function buildProLecturePlan(slides: SlideText[], language: LectureLanguage = 'hinglish', fileName?: string | null): string[] {
   const analyses=slides.map(s=>analyzeSlide(s.lines,s.page));
-  const chapter=analyses[0]?.heading||'';
+  const chapter=chapterTitle(slides, fileName);
+  // Slide 1 heading is the chapter title, never a running header.
+  if (analyses[0] && chapter) analyses[0].heading = chapter;
   return localizePlan(slides.map(({page},i)=>{
     const a=analyses[i]; const prev=analyses[i-1]; const next=analyses[i+1];
     if(a.kind==='question'){

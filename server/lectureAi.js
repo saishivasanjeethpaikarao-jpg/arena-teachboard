@@ -4,14 +4,33 @@
 // (TEACHBOARD_AI_*) still works. No key anywhere -> caller returns
 // 501 and the client uses the intelligent deterministic Smart Plan.
 //
-// 23 Dec 2026 live finding: one call for a whole deck fails on real
-// decks. Groq free tier is 8000 tokens/minute, so a 27-slide request
-// (prompt + requested output) returns HTTP 413, and Nvidia's default
-// thinking spent the whole max_tokens budget on reasoning, returning
-// empty content. Fix: small batches (<=3 slides, <=2400 chars of slide
-// text), low/no reasoning, per-batch provider fallback, single-slide
-// retry, robust JSON parsing. Error logs carry category only — never
-// keys, never slide content.
+// 23 Dec 2026 v2.22: large decks (27 slides) took >4-5 min sequential
+// and fell back all-or-nothing. Now: batches run in parallel (limited
+// concurrency), providers rotate per batch (Groq/Nvidia share load,
+// respecting Groq free-tier TPM), per-batch timeout, failed batch
+// retries other provider then single slides, per-slide cache, and
+// progress callbacks so the client shows AI points as batches land
+// (partial AI + Smart for the rest, honestly labelled) instead of a
+// long all-or-nothing wait. Target <90s for 27 slides.
+import { createHash } from 'node:crypto';
+
+export const LECTURE_AI_CACHE_VERSION = 'v3-2026-12-23';
+const BATCH_TIMEOUT_MS = 25000;
+const SINGLE_TIMEOUT_MS = 20000;
+const CONCURRENCY = 4;
+const CACHE_TTL_MS = 24 * 3600 * 1000;
+
+// Per-slide cache: key includes cache version + language + slide text
+// + next-slide heading (transition context). Bumping
+// LECTURE_AI_CACHE_VERSION invalidates every old cached point.
+const slideCache = new Map(); // key -> {point, provider, at}
+export function clearLectureAiCache() { slideCache.clear(); }
+function slideCacheKey(slide, nextHeading, language, title) {
+  return createHash('sha256')
+    .update(`${LECTURE_AI_CACHE_VERSION}\n${language}\n${title || ''}\n${String(slide?.text || '').slice(0, 900)}\n${nextHeading || ''}`)
+    .digest('hex');
+}
+
 export function lectureAiProviders(env = process.env) {
   const providers = [];
   if (env.TEACHBOARD_GROQ_API_KEY) providers.push({
@@ -35,8 +54,10 @@ export function lectureAiProviders(env = process.env) {
   return providers;
 }
 
-const SYSTEM = (n, language = 'hinglish') =>
-  `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order. Each point: multi-line word-by-word speakable script ${language === 'english' ? 'in simple ENGLISH ONLY (translate the teaching script into English; keep proper names, dates, numbers exact; no Hindi/Hinglish words)' : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Structure per point: hook from the slide's actual most important fact (never generic), [Pause] cue in the chosen language, short kahani covering EVERY fact on that slide only, memory hook from actual names/dates as a chain, exam trap from confusable dates/names/numbers, student doubt question, recap with key names, transition naming the next slide. Mark 2-3 emphasis words with **word**. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, dates or names not in slide text. Each point 800-1400 characters; do not write short points.`;
+const SYSTEM = (n, language = 'hinglish', title = '') =>
+  `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order.${title ? ` Chapter title is "${title}" — use exactly this as the chapter name; NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.` : ' NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.'} Each point: multi-line word-by-word speakable script ${language === 'english'
+    ? 'in simple ENGLISH ONLY. Every single word must be English: no Hindi, no Hinglish, no Devanagari script (transliterate names into English letters). NEVER start with a Hindi/Hinglish greeting — forbidden words include Namaste, Chaliye, Aaj, Dhyaan, Samjhiye, Boliye, Kijiye, Kahani, Sawaal, Jawab. Start directly in English, e.g. "Students, today we study..."'
+    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Structure per point: hook from the slide's actual most important fact (never generic), [Pause] cue in the chosen language, short story connecting EVERY fact on that slide only, memory hook from actual names/dates as a chain, exam trap from confusable dates/names/numbers, student doubt question, recap with key names, transition naming the next slide. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. Each point 600-1000 characters; do not write short points.`;
 
 class LectureAiError extends Error {
   constructor(category, provider) {
@@ -68,7 +89,18 @@ export function parsePoints(content, slideCount, providerName) {
   return points;
 }
 
-async function callProvider(provider, batch, fetchFn, language) {
+const HINGLISH_MARKERS = /\b(namaste|chaliye|dhyaan|samjhiye|samjhaiye|boliye|kijiye|kahani|sawaal|jawab|aaj hum|yaad rakhiye|dekhiye|suniye|poochhiye)\b/i;
+/** English mode must contain no Hinglish greeting/template words and
+ * no Devanagari script. A violating point is rejected so the batch
+ * retries on the other provider / single slide. */
+export function validatePointLanguage(point, language) {
+  if (language !== 'english') return true;
+  if (/[\u0900-\u097F]/.test(point)) return false;
+  if (HINGLISH_MARKERS.test(point)) return false;
+  return true;
+}
+
+async function callProvider(provider, batch, fetchFn, language, title, timeoutMs) {
   const slideText = batch
     .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 900)}`)
     .join('\n\n');
@@ -76,11 +108,11 @@ async function callProvider(provider, batch, fetchFn, language) {
     model: provider.model,
     temperature: 0.3,
     // Reasoning tokens count inside max_tokens on both providers;
-    // keep reasoning minimal and budget ~650 output tokens per slide.
-    max_tokens: Math.min(2800, 500 + batch.length * 700),
+    // keep reasoning minimal and budget ~500 output tokens per slide.
+    max_tokens: Math.min(2200, 400 + batch.length * 550),
     response_format: { type: 'json_object' },
     messages: [
-      { role: 'system', content: SYSTEM(batch.length, language) },
+      { role: 'system', content: SYSTEM(batch.length, language, title) },
       { role: 'user', content: slideText },
     ],
   };
@@ -92,7 +124,7 @@ async function callProvider(provider, batch, fetchFn, language) {
     body.chat_template_kwargs = { enable_thinking: false };
   }
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 60000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let res;
     try {
@@ -112,7 +144,11 @@ async function callProvider(provider, batch, fetchFn, language) {
     if (choice?.finish_reason === 'length' && !choice?.message?.content) {
       throw new LectureAiError('truncated_empty', provider.name);
     }
-    return parsePoints(choice?.message?.content, batch.length, provider.name);
+    const points = parsePoints(choice?.message?.content, batch.length, provider.name);
+    if (points.some((p) => !validatePointLanguage(p, language))) {
+      throw new LectureAiError('language_violation', provider.name);
+    }
+    return points;
   } finally {
     clearTimeout(timeout);
   }
@@ -125,7 +161,7 @@ export function batchSlides(slides) {
   let chars = 0;
   for (const slide of slides) {
     const len = String(slide?.text || '').slice(0, 900).length;
-    if (current.length && (current.length >= 3 || chars + len > 2400)) {
+    if (current.length && (current.length >= 3 || chars + len > 2100)) {
       batches.push(current);
       current = [];
       chars = 0;
@@ -138,27 +174,66 @@ export function batchSlides(slides) {
 }
 
 /**
- * Chunked generation: each batch tries Groq then Nvidia; a provider
- * that returns 413/429 (rate/size limit) is skipped for the rest of
- * the request; a failed multi-slide batch retries slide by slide.
- * All-or-nothing: any slide without an AI point throws, so the client
- * falls back to the honestly-labelled Smart Plan instead of mixing.
+ * Parallel chunked generation with provider rotation and partial
+ * results. Returns { points, provider, providers, aiCount, total }
+ * where points[i] is the AI point or null when that slide could not
+ * be generated (client keeps its Smart Plan point there, labelled
+ * honestly). Returns null only when no provider is configured.
+ * onProgress({done,total,updates:[{index,point}]}) fires as batches
+ * land so the client can show AI points progressively.
  */
-export async function generateAiLecturePlan({ slides, language = 'hinglish', env = process.env, fetchFn = fetch, log = console }) {
+export async function generateAiLecturePlan({ slides, language = 'hinglish', title = '', env = process.env, fetchFn = fetch, log = console, onProgress = null, concurrency = CONCURRENCY }) {
   const providers = lectureAiProviders(env);
   if (!providers.length) return null;
   const lang = language === 'english' ? 'english' : 'hinglish';
-  const exhausted = new Set();
+  const total = slides.length;
+  const points = new Array(total).fill(null);
   const usedProviders = [];
+  const exhausted = new Set(); // 413/429: skip for rest of request
+  let done = 0;
 
-  async function runBatch(batch) {
+  const emit = (updates) => {
+    done += updates.length;
+    try { onProgress?.({ done, total, updates }); } catch { /* progress is best-effort */ }
+  };
+
+  // Per-slide cache first: cached slides complete instantly.
+  const missing = [];
+  const cachedUpdates = [];
+  slides.forEach((slide, i) => {
+    const nextHeading = String(slides[i + 1]?.text || '').split('\n')[0] || '';
+    const key = slideCacheKey(slide, nextHeading, lang, title);
+    const hit = slideCache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+      points[i] = hit.point;
+      if (!usedProviders.includes(hit.provider)) usedProviders.push(hit.provider);
+      cachedUpdates.push({ index: i, point: hit.point });
+    } else {
+      missing.push({ slide, index: i, key });
+    }
+  });
+  if (cachedUpdates.length) emit(cachedUpdates);
+  if (!missing.length) {
+    return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount: total, total, cached: true };
+  }
+
+  async function runBatch(items, rotationStart) {
+    // items: [{slide,index,key}] — try providers in rotation order.
+    const batch = items.map((it) => it.slide);
+    const order = providers.map((_, k) => providers[(rotationStart + k) % providers.length]);
     let lastError = null;
-    for (const provider of providers) {
+    for (const provider of order) {
       if (exhausted.has(provider.name)) continue;
       try {
-        const points = await callProvider(provider, batch, fetchFn, lang);
+        const pts = await callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS);
         if (!usedProviders.includes(provider.name)) usedProviders.push(provider.name);
-        return points;
+        const updates = items.map((it, k) => {
+          points[it.index] = pts[k];
+          slideCache.set(it.key, { point: pts[k], provider: provider.name, at: Date.now() });
+          return { index: it.index, point: pts[k] };
+        });
+        emit(updates);
+        return true;
       } catch (err) {
         lastError = err;
         const category = err?.category || 'unknown';
@@ -166,17 +241,45 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', env
         if (category === 'http_413' || category === 'http_429') exhausted.add(provider.name);
       }
     }
-    if (batch.length > 1) {
-      const points = [];
-      for (const slide of batch) points.push(...await runBatch([slide]));
-      return points;
+    if (items.length > 1) {
+      // Retry slide by slide, in parallel, rotated providers.
+      const results = await Promise.all(items.map((it, k) => runBatch([it], rotationStart + k + 1)));
+      return results.some(Boolean);
     }
-    throw lastError || new Error('AI lecture plan providers failed');
+    // Single slide failed on every provider: leave null (partial).
+    emit([{ index: items[0].index, point: null }]);
+    return false;
   }
 
-  const points = [];
-  for (const batch of batchSlides(slides)) {
-    points.push(...await runBatch(batch));
+  // Group missing slides into batches (consecutive where possible).
+  const batches = [];
+  {
+    let current = [];
+    let chars = 0;
+    for (const item of missing) {
+      const len = String(item.slide?.text || '').slice(0, 900).length;
+      if (current.length && (current.length >= 3 || chars + len > 2100)) {
+        batches.push(current);
+        current = [];
+        chars = 0;
+      }
+      current.push(item);
+      chars += len;
+    }
+    if (current.length) batches.push(current);
   }
-  return { points, provider: usedProviders.join('+'), providers: usedProviders };
+
+  // Limited-concurrency worker pool over batches.
+  let nextBatch = 0;
+  async function worker() {
+    while (nextBatch < batches.length) {
+      const bi = nextBatch;
+      nextBatch += 1;
+      await runBatch(batches[bi], bi);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, batches.length) }, worker));
+
+  const aiCount = points.filter(Boolean).length;
+  return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount, total };
 }

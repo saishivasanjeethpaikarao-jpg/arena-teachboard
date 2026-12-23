@@ -13,7 +13,7 @@ import type { PDFDocProxy } from '../lib/pdfRenderer';
 import {
   buildProLecturePlan,
   estimateSpeakingSeconds,
-  requestAiLecturePlan,
+  requestAiLecturePlanStreaming,
   extractSlideTexts,
   LECTURE_PLAN_MAX_SLIDES,
   parsePlanText,
@@ -21,7 +21,9 @@ import {
   type LectureLanguage,
 } from '../lib/lecturePlan';
 
-type PlanSource = 'ai' | 'auto' | 'manual' | 'none';
+type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
+/** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
+const PLAN_VERSION = 6;
 
 interface StoredCue {
   points: string[];
@@ -38,6 +40,7 @@ interface StoredCue {
   language?: LectureLanguage;
   /** Language the stored auto/AI points were generated in. */
   planLanguage?: LectureLanguage;
+  aiCount?: number;
 }
 
 interface LectureCuePanelProps {
@@ -71,9 +74,10 @@ function loadStored(code: string): StoredCue {
     const raw = localStorage.getItem(storageKey(code));
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<StoredCue>;
+    const staleAuto = (parsed.source === 'auto' || parsed.source === 'ai' || parsed.source === 'mixed') && parsed.planVersion !== PLAN_VERSION;
     return {
       // Strip any box/garble characters saved by an older build.
-      points: Array.isArray(parsed.points)
+      points: staleAuto ? [] : Array.isArray(parsed.points)
         ? parsed.points
             .filter((p) => typeof p === 'string')
             .map((p) => p.split('\n').map(sanitizeCueText).filter(Boolean).join('\n'))
@@ -81,7 +85,7 @@ function loadStored(code: string): StoredCue {
         : [],
       index: typeof parsed.index === 'number' ? parsed.index : 0,
       open: Boolean(parsed.open),
-      source: parsed.source === 'ai' || parsed.source === 'auto' || parsed.source === 'manual' ? parsed.source : 'none',
+      source: staleAuto ? 'none' : parsed.source === 'ai' || parsed.source === 'mixed' || parsed.source === 'auto' || parsed.source === 'manual' ? parsed.source : 'none',
       fileKey: typeof parsed.fileKey === 'string' ? parsed.fileKey : '',
       followSlide: parsed.followSlide !== false,
       clearedForFileKey: typeof parsed.clearedForFileKey === 'string' ? parsed.clearedForFileKey : undefined,
@@ -89,6 +93,7 @@ function loadStored(code: string): StoredCue {
       fontScale: typeof parsed.fontScale === 'number' ? Math.min(1.5, Math.max(0.85, parsed.fontScale)) : 1,
       language: parsed.language === 'english' ? 'english' : 'hinglish',
       planLanguage: parsed.planLanguage === 'english' || parsed.planLanguage === 'hinglish' ? parsed.planLanguage : undefined,
+      aiCount: typeof parsed.aiCount === 'number' ? parsed.aiCount : undefined,
     };
   } catch {
     return fallback;
@@ -119,6 +124,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [generating, setGenerating] = useState(false);
+  const [aiProgress, setAiProgress] = useState<{ done: number; total: number } | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
   const [generationError, setGenerationError] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -172,7 +178,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       // auto/AI plans in the chosen language. Manual plans never
       // regenerate — the toggle then applies to the next PPT.
       const lang = current.language === 'english' ? 'english' : 'hinglish';
-      if (!((current.source === 'auto' || current.source === 'ai') && (current.planVersion !== 5 || (current.planLanguage ?? 'hinglish') !== lang))) return;
+      if (!((current.source === 'auto' || current.source === 'ai' || current.source === 'mixed') && (current.planVersion !== PLAN_VERSION || (current.planLanguage ?? 'hinglish') !== lang))) return;
     }
     if (current.clearedForFileKey === fileKey) return; // Sir cleared it on purpose
     const genKey = `${fileKey}:${language}`;
@@ -194,30 +200,58 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     (async () => {
       try {
         const slides = await extractSlideTexts(pdf);
-        // Pro lecture plan: real AI first when the server has a key
-        // configured (labelled AI only then); any AI failure or no key
-        // falls back to the deterministic pro plan from PPT facts.
-        let generated: string[] | null = null;
-        let generatedSource: PlanSource = 'auto';
-        try {
-          generated = await requestAiLecturePlan(slides, language);
-          if (generated) generatedSource = 'ai';
-        } catch { generated = null; }
-        if (!generated) { generated = buildProLecturePlan(slides, language); generatedSource = 'auto'; }
-        if (!generated.length) throw new Error('Empty lecture plan');
+        // Smart Plan immediately (usable in seconds), then AI points
+        // swap in progressively as server batches land. Partial AI is
+        // kept and labelled honestly; never an all-or-nothing wait.
+        const smart = buildProLecturePlan(slides, language, fileName);
+        if (!smart.length) throw new Error('Empty lecture plan');
         if (cancelled || generatingForRef.current !== genKey) return;
         setPendingReplaceKey('');
+        setAiProgress({ done: 0, total: slides.length });
         setState((st) => ({
           ...st,
-          points: generated as string[],
-          index: Math.min(Math.max(currentPage - 1, 0), Math.max((generated as string[]).length - 1, 0)),
+          points: smart,
+          index: Math.min(Math.max(currentPage - 1, 0), Math.max(smart.length - 1, 0)),
           open: true,
-          source: generatedSource,
-          planVersion: 5,
+          source: 'auto',
+          aiCount: 0,
+          planVersion: PLAN_VERSION,
           planLanguage: language,
           fileKey,
           clearedForFileKey: undefined,
         }));
+        let ai: Awaited<ReturnType<typeof requestAiLecturePlanStreaming>> = null;
+        try {
+          ai = await requestAiLecturePlanStreaming(slides, language, {
+            fileName,
+            onProgress: (done, total, updates) => {
+              if (cancelled || generatingForRef.current !== genKey) return;
+              setAiProgress({ done, total });
+              setState((st) => {
+                if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
+                const pts = [...st.points];
+                for (const u of updates) if (u.point && u.index >= 0 && u.index < pts.length) pts[u.index] = u.point;
+                return { ...st, points: pts };
+              });
+            },
+          });
+        } catch { ai = null; }
+        if (cancelled || generatingForRef.current !== genKey) return;
+        setAiProgress(null);
+        if (ai && ai.aiCount > 0) {
+          setState((st) => {
+            const pts = smart.map((sp, i) => ai!.points[i] || sp);
+            return {
+              ...st,
+              points: pts,
+              source: ai!.aiCount >= slides.length ? 'ai' : 'mixed',
+              aiCount: ai!.aiCount,
+              planVersion: PLAN_VERSION,
+              planLanguage: language,
+              fileKey,
+            };
+          });
+        }
       } catch {
         if (!cancelled) {
           // Clear stale points/source and do NOT record fileKey, so
@@ -234,7 +268,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           }));
         }
       } finally {
-        if (!cancelled) setGenerating(false);
+        if (!cancelled) { setGenerating(false); setAiProgress(null); }
       }
     })();
     return () => {
@@ -314,12 +348,14 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     });
 
   const sourceLabel = useMemo(() => {
+    if (generating && aiProgress) return en ? `AI Pro building… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready)` : `AI Pro ban raha hai… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready hai)`;
     if (generating) return en ? 'Building your plan…' : 'Plan ban raha hai…';
     if (source === 'ai') return en ? 'AI Pro Lecture Plan • from PPT facts' : 'AI Pro Lecture Plan • PPT facts se';
+    if (source === 'mixed') return en ? `AI Pro + Smart Plan • ${state.aiCount ?? ''}/${points.length} slides AI` : `AI Pro + Smart Plan • ${state.aiCount ?? ''}/${points.length} slides AI`;
     if (source === 'auto') return en ? 'Smart Plan • story script from the PPT' : 'Smart Plan • PPT samajh kar kahani script';
     if (source === 'manual') return en ? 'Your own plan' : 'Aapka apna plan';
     return en ? 'Write your plan here before class' : 'Class se pehle plan yahan likhiye';
-  }, [generating, source, en]);
+  }, [generating, source, en, aiProgress, state.aiCount, points.length]);
 
   const startEditing = () => {
     setDraft(points.join('\n---\n'));
@@ -438,6 +474,12 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         </button>
       </div>
 
+      {generating && aiProgress && aiProgress.total > 0 && (
+        <div className="mx-3 mb-1.5 h-1.5 overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-valuenow={aiProgress.done} aria-valuemin={0} aria-valuemax={aiProgress.total} aria-label="AI lecture plan progress">
+          <div className="h-full rounded-full bg-[#7E03FC] transition-all" style={{ width: `${Math.round((aiProgress.done / aiProgress.total) * 100)}%` }} />
+        </div>
+      )}
+
       {recordSource !== 'tab' && (
         <p className="mx-3 mb-1.5 rounded-xl bg-amber-100 px-2.5 py-1.5 text-[11px] leading-snug font-semibold text-amber-900">
           Dhyaan dijiye: {recordSource === 'window' ? 'Window' : 'Entire Screen'} recording mein ye
@@ -500,7 +542,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       )}
 
       <div ref={scrollRef} data-testid="lecture-script-scroll" className="min-h-0 flex-1 scroll-smooth overflow-y-auto px-3.5 pb-2">
-        {generating ? (
+        {generating && points.length === 0 ? (
           <p className="flex items-center gap-2 py-4 text-sm font-semibold">
             <Sparkles className="h-5 w-5 animate-pulse text-[#7E03FC]" />
             Slides padh kar aapka lecture plan ban raha hai…

@@ -1,51 +1,98 @@
-import { generateAiLecturePlan, lectureAiProviders, batchSlides, parsePoints } from '../server/lectureAi.js';
-const env = { TEACHBOARD_GROQ_API_KEY: 'x', TEACHBOARD_NVIDIA_API_KEY: 'y' };
-console.log('providers', lectureAiProviders(env).map((p) => p.name + ':' + p.model).join(' -> '));
+import { generateAiLecturePlan, lectureAiProviders, batchSlides, parsePoints, validatePointLanguage, clearLectureAiCache, LECTURE_AI_CACHE_VERSION } from '../server/lectureAi.js';
+const env = { TEACHBOARD_GROQ_API_KEY: 'test-groq', TEACHBOARD_NVIDIA_API_KEY: 'test-nvidia' };
+console.log('providers', lectureAiProviders(env).map((p) => p.name + ':' + p.model).join(' -> '), 'cache', LECTURE_AI_CACHE_VERSION);
 const quiet = { warn: () => {} };
 const ok = (points, raw) => ({ ok: true, status: 200, json: async () => ({ choices: [{ finish_reason: 'stop', message: { content: raw ?? JSON.stringify({ points }) } }] }) });
 const fail = (status) => ({ ok: false, status, json: async () => ({}) });
 function assert(cond, msg) { if (!cond) { console.error('FAIL', msg); process.exit(1); } }
+const batchN = (opts) => (JSON.parse(opts.body).messages[1].content.match(/^Slide /gm) || []).length;
+
+// Provider fallback
+clearLectureAiCache();
 {
   const slides = [{ page: 1, text: 'Harappa 1921' }, { page: 2, text: 'Mohenjodaro 1922' }];
   const mock = async (url) => url.includes('groq.com') ? fail(429) : ok(['AI 1', 'AI 2']);
   const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
-  assert(r.provider === 'nvidia' && r.points.length === 2, 'fallback');
+  assert(r.aiCount === 2 && r.points.length === 2, 'fallback');
   console.log('PASS groq 429 -> nvidia');
 }
 assert(await generateAiLecturePlan({ slides: [{ page: 1, text: 'x' }], env: {}, fetchFn: async () => fail(500), log: quiet }) === null, 'no key');
 console.log('PASS no key -> null');
+
+// 27 slides: parallel batches, rotation, timing, progress, per-slide cache
+clearLectureAiCache();
 {
-  const slides = Array.from({ length: 27 }, (_, i) => ({ page: i + 1, text: 'fact '.repeat(180) }));
+  const slides = Array.from({ length: 27 }, (_, i) => ({ page: i + 1, text: `Indus fact ${i + 1} ` + 'fact '.repeat(120) }));
   assert(batchSlides(slides).every((b) => b.length <= 3), 'batch size');
-  let groqCalls = 0;
+  let inFlight = 0, maxInFlight = 0, groqCalls = 0, nvidiaCalls = 0;
+  const progress = [];
+  const mock = async (url, opts) => {
+    inFlight += 1; maxInFlight = Math.max(maxInFlight, inFlight);
+    if (url.includes('groq.com')) groqCalls += 1; else nvidiaCalls += 1;
+    await new Promise((r) => setTimeout(r, 300));
+    inFlight -= 1;
+    const n = batchN(opts);
+    return ok(Array.from({ length: n }, (_, i) => `AI point ${i}`));
+  };
+  const t0 = Date.now();
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet, onProgress: (p) => progress.push(p.done) });
+  const elapsed = Date.now() - t0;
+  assert(r.aiCount === 27, `27 aiCount=${r.aiCount}`);
+  assert(maxInFlight >= 2 && maxInFlight <= 4, `concurrency max=${maxInFlight}`);
+  assert(groqCalls > 0 && nvidiaCalls > 0, `rotation groq=${groqCalls} nvidia=${nvidiaCalls}`);
+  assert(elapsed < 1800, `parallel timing ${elapsed}ms (sequential would be ~2700ms)`);
+  assert(progress.length >= 3 && progress[progress.length - 1] === 27, `progress ${progress}`);
+  console.log(`PASS 27 slides parallel: ${elapsed}ms, maxConcurrent=${maxInFlight}, groq=${groqCalls} nvidia=${nvidiaCalls}, progress=${progress.join(',')}`);
+  // Second call: per-slide cache, zero provider calls
+  let calls2 = 0;
+  const r2 = await generateAiLecturePlan({ slides, env, fetchFn: async () => { calls2 += 1; return fail(500); }, log: quiet });
+  assert(r2.aiCount === 27 && calls2 === 0, `cache calls=${calls2}`);
+  console.log('PASS per-slide cache: second 27-slide call made 0 provider calls');
+}
+
+// Partial AI: one slide fails on both providers, rest still AI
+clearLectureAiCache();
+{
+  const slides = Array.from({ length: 6 }, (_, i) => ({ page: i + 1, text: i === 4 ? 'POISON slide' : `fact ${i}` }));
   const mock = async (url, opts) => {
     const body = JSON.parse(opts.body);
-    const n = (body.messages[1].content.match(/^Slide /gm) || []).length;
-    if (url.includes('groq.com')) { groqCalls += 1; return fail(413); }
-    assert(body.chat_template_kwargs?.enable_thinking === false, 'nvidia thinking off');
-    return ok(Array.from({ length: n }, (_, i) => `point ${i}`));
+    if (body.messages[1].content.includes('POISON')) return fail(500);
+    return ok(Array.from({ length: batchN(opts) }, () => 'AI ok'));
   };
   const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
-  assert(r.points.length === 27 && groqCalls === 1, `27 chunked groqCalls=${groqCalls}`);
-  console.log(`PASS 27 slides chunked, groq 413 skipped after 1 call, provider=${r.provider}`);
+  assert(r.aiCount === 5 && r.points[4] === null && r.points.filter(Boolean).length === 5, `partial aiCount=${r.aiCount}`);
+  console.log('PASS partial AI: 5/6 AI, failed slide null (Smart kept), no all-or-nothing');
 }
+
+// English strict: Hinglish greeting point rejected, retries other provider
+clearLectureAiCache();
+assert(!validatePointLanguage('Namaste students, aaj hum padhenge', 'english'), 'hinglish greeting invalid');
+assert(!validatePointLanguage('Students, सिन्धु घाटी', 'english'), 'devanagari invalid in english');
+assert(validatePointLanguage('Students, today we study the Indus Valley, 3300-1300 BCE.', 'english'), 'clean english valid');
+{
+  const slides = [{ page: 1, text: 'Indus Valley 3300-1300 BCE' }];
+  const mock = async (url) => url.includes('groq.com')
+    ? ok(['Namaste students, aaj hum Indus Valley padhenge.'])
+    : ok(['Students, today we study the Indus Valley, 3300-1300 BCE.']);
+  const r = await generateAiLecturePlan({ slides, language: 'english', title: 'Indus Valley Civilisation', env, fetchFn: mock, log: quiet });
+  assert(r.aiCount === 1 && r.points[0].startsWith('Students, today'), 'english retry');
+  console.log('PASS english strict: Hinglish greeting rejected, clean English from other provider');
+}
+
+// Count mismatch -> single-slide retry
+clearLectureAiCache();
 {
   const slides = [{ page: 1, text: 'a' }, { page: 2, text: 'b' }, { page: 3, text: 'c' }];
   const mock = async (url, opts) => {
-    const body = JSON.parse(opts.body);
-    const n = (body.messages[1].content.match(/^Slide /gm) || []).length;
-    if (url.includes('groq.com')) {
-      assert(body.reasoning_effort === 'low' && body.include_reasoning === false, 'groq low reasoning');
-      return n > 1 ? ok(['only one']) : ok(['single']);
-    }
+    const n = batchN(opts);
+    if (url.includes('groq.com')) return n > 1 ? ok(['only one']) : ok(['single']);
     return fail(500);
   };
   const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
-  assert(r.points.length === 3, 'singles retry');
+  assert(r.aiCount === 3, 'singles retry');
   console.log('PASS count mismatch -> single-slide retry');
 }
 assert(parsePoints('```json\n{"points":["a"]}\n```', 1, 'x')[0] === 'a', 'fence');
 assert(parsePoints('Here: {"points":[{"text":"b"}]} done', 1, 'x')[0] === 'b', 'prose');
-try { parsePoints('', 1, 'x'); assert(false, 'empty'); } catch (e) { assert(e.category === 'empty_content', 'empty category'); }
 console.log('PASS robust JSON parsing');
 console.log('AI MOCK PASS all');

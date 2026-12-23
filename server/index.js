@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.21.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.22.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -352,7 +352,11 @@ const lecturePlanLimiter = createRateLimiter({
   // Per signed-in user (attachUser runs before this route), IP fallback.
   keyFn: (req, ip) => (req.user?.id ? `user:${req.user.id}` : `ip:${ip}`),
 });
-const lecturePlanCache = new Map(); // slide-hash -> {points, at}
+// Per-slide AI cache lives in lectureAi.js, keyed by
+// LECTURE_AI_CACHE_VERSION + language + slide text, so a version bump
+// invalidates every old cached point. Streaming (NDJSON) when the
+// client asks for it: progress events as batches land, then a final
+// event. Partial AI is returned honestly (null = keep Smart Plan).
 app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Sign in required' });
   if (!lectureAiProviders().length) {
@@ -361,22 +365,31 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
   const slides = Array.isArray(req.body?.slides) ? req.body.slides.slice(0, 120) : [];
   if (slides.length === 0) return res.status(400).json({ error: 'No slide text supplied' });
   const language = req.body?.language === 'english' ? 'english' : 'hinglish';
-  const slideText = slides.map((s) => `${Number(s?.page) || '?'}:${String(s?.text || '').slice(0, 900)}`).join('\n');
-  const { createHash } = await import('node:crypto');
-  const cacheKey = createHash('sha256').update(`${language}\n${slideText}`).digest('hex');
-  const cached = lecturePlanCache.get(cacheKey);
-  if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
-    return res.json({ points: cached.points, source: 'ai', provider: cached.provider, cached: true });
+  const title = String(req.body?.title || '').slice(0, 160);
+  const wantsStream = String(req.headers.accept || '').includes('application/x-ndjson');
+  if (!wantsStream) {
+    try {
+      const result = await generateAiLecturePlan({ slides, language, title });
+      if (!result) return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
+      if (!result.aiCount) return res.status(502).json({ error: 'AI lecture plan could not be generated' });
+      return res.json({ points: result.points, source: 'ai', provider: result.provider, aiCount: result.aiCount, total: result.total });
+    } catch {
+      return res.status(502).json({ error: 'AI lecture plan could not be generated' });
+    }
   }
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
+  const send = (obj) => { try { res.write(`${JSON.stringify(obj)}\n`); } catch { /* client gone */ } };
   try {
-    // Groq primary, Nvidia NIM fallback (server env keys only).
-    const result = await generateAiLecturePlan({ slides, language });
-    if (!result) return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
-    lecturePlanCache.set(cacheKey, { points: result.points, provider: result.provider, at: Date.now() });
-    return res.json({ points: result.points, source: 'ai', provider: result.provider });
+    const result = await generateAiLecturePlan({
+      slides, language, title,
+      onProgress: ({ done, total, updates }) => send({ type: 'progress', done, total, updates }),
+    });
+    if (!result || !result.aiCount) send({ type: 'error', error: 'AI lecture plan could not be generated' });
+    else send({ type: 'final', points: result.points, provider: result.provider, aiCount: result.aiCount, total: result.total });
   } catch {
-    return res.status(502).json({ error: 'AI lecture plan could not be generated' });
+    send({ type: 'error', error: 'AI lecture plan could not be generated' });
   }
+  res.end();
 }));
 
 // Network info for local Wi-Fi QR codes
