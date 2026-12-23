@@ -14,7 +14,7 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v7-numeric-salvage-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v8-unit-cards-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
 const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
@@ -57,7 +57,7 @@ export function lectureAiProviders(env = process.env) {
 const SYSTEM = (n, language = 'hinglish', title = '') =>
   `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order.${title ? ` Chapter title is "${title}" — use exactly this as the chapter name; NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.` : ' NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.'} Each point: multi-line word-by-word speakable script ${language === 'english'
     ? 'in simple ENGLISH ONLY. Every single word must be English: no Hindi, no Hinglish, no Devanagari script (transliterate names into English letters). NEVER start with a Hindi/Hinglish greeting — forbidden words include Namaste, Chaliye, Aaj, Dhyaan, Samjhiye, Boliye, Kijiye, Kahani, Sawaal, Jawab. Start directly in English, e.g. "Students, today we study..."'
-    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. STRICT: never mention any class, grade, standard, subject name (geography, history, science), exam or board name (SSC, Railway, UPSC, board exam) unless those exact words appear in the slide text. Every number, year and date in your point must be copied from the slide text — never write a number that is not on the slide. If a fact is not on the slide, omit it; do not complete it from your own knowledge. Each point 700-1200 characters; do not write short points.`;
+    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). UNITS: copy every number together with its EXACT unit from the slide and never change its meaning — an area stays an area (e.g. 12.5 lakh sq km is the civilisation's AREA/extent, NEVER a duration like 12.5 thousand years), a duration stays a duration, a length stays a length. Never convert lakh/crore/thousand/million into another scale and never attach a different unit to a slide number. If the slide gives an extent/area figure, state it as extent/area in Teacher says AND Board work. Put EACH section label on its OWN line exactly as: Teacher says: / Students response: / Important facts (Board work): / Teacher asks: / Expected answer: / Memory trick: / Exam alert: — never run sections together in one line or separate them with | pipes. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. STRICT: never mention any class, grade, standard, subject name (geography, history, science), exam or board name (SSC, Railway, UPSC, board exam) unless those exact words appear in the slide text. Every number, year and date in your point must be copied from the slide text — never write a number that is not on the slide. If a fact is not on the slide, omit it; do not complete it from your own knowledge. Each point 700-1200 characters; do not write short points.`;
 
 class LectureAiError extends Error {
   constructor(category, provider) {
@@ -135,6 +135,64 @@ export function validatePointFacts(point, slideText, title = '', page = 0) {
   return true;
 }
 
+/* Unit-aware validation (live v2.26: AI turned the slide's AREA
+ * "12.5 lakh sq km" into a DURATION "12.5 thousand years" and the
+ * extent vanished — the digit check passed because 12.5 was on the
+ * slide). A number keeps the dimension the slide gave it: area stays
+ * area, duration stays duration, length stays length. Also, a slide
+ * area/extent figure must still appear in the point AS area. */
+const UNIT_DIMENSIONS = [
+  ['area', /(sq\.?\s*km|square\s*(km|kilomet\w*)|वर्ग\s*(किमी|किलोमीटर)|sqkm)/i],
+  ['duration', /(thousand\s+years?|haza+r\s+saal|years?|yrs?|saal|varsh|वर्ष|साल)/i],
+  ['length', /(kilomet\w*|\bkm\b|metres?|meters?|मी\.|मीटर)/i],
+  ['population', /(people|population|logon|लोग|जनसंख्या)/i],
+];
+function numberDimensions(text) {
+  // [{num, dim|null, scale}] for every number, dimension read from
+  // the few words right after it (unit follows the number in EN/HI).
+  const out = [];
+  const re = /\d[\d,.]*/g;
+  let m;
+  while ((m = re.exec(text || ''))) {
+    const num = m[0].replace(/,/g, '').replace(/\.$/, '');
+    const after = String(text).slice(m.index + m[0].length, m.index + m[0].length + 42);
+    const scale = (after.match(/^\s*(lakh|crore|thousand|million|haza+r|लाख|करोड़|हज़ार|हजार)\b/i) || [])[1]?.toLowerCase() || '';
+    let dim = null;
+    for (const [name, rx] of UNIT_DIMENSIONS) {
+      const hit = after.match(rx);
+      if (hit && hit.index <= 26) { dim = name; break; }
+    }
+    out.push({ num, dim, scale });
+  }
+  return out;
+}
+export function validatePointUnits(point, slideText) {
+  const source = numberDimensions(slideText || '');
+  const byNum = new Map();
+  for (const s of source) {
+    if (!byNum.has(s.num)) byNum.set(s.num, []);
+    byNum.get(s.num).push(s);
+  }
+  for (const p of numberDimensions(point)) {
+    const srcs = byNum.get(p.num);
+    if (!srcs) continue; // invented-number check handles absence
+    const srcDims = new Set(srcs.map((s) => s.dim).filter(Boolean));
+    // Same digits, different dimension = unit misuse (area->years).
+    if (p.dim && srcDims.size && !srcDims.has(p.dim)) return false;
+    // Scale word changed (lakh -> thousand) on a dimensioned fact.
+    const srcScales = new Set(srcs.map((s) => s.scale).filter(Boolean));
+    if (p.scale && srcScales.size && !srcScales.has(p.scale)) return false;
+  }
+  // Extent must not vanish: every slide area figure must appear in
+  // the point still labelled as area.
+  const pointDims = numberDimensions(point);
+  for (const s of source) {
+    if (s.dim !== 'area') continue;
+    if (!pointDims.some((p) => p.num === s.num && p.dim === 'area')) return false;
+  }
+  return true;
+}
+
 async function callProvider(provider, batch, fetchFn, language, title, timeoutMs) {
   const slideText = batch
     .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 900)}`)
@@ -184,7 +242,7 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
     // batch (live v2.24 Hinglish: strict validation discarded most
     // pages). Valid points are kept; invalid ones retry elsewhere.
     return points.map((p, k) =>
-      validatePointLanguage(p, language) && validatePointFacts(p, batch[k]?.text, title, Number(batch[k]?.page) || 0)
+      validatePointLanguage(p, language) && validatePointFacts(p, batch[k]?.text, title, Number(batch[k]?.page) || 0) && validatePointUnits(p, batch[k]?.text)
         ? p : null);
   } finally {
     clearTimeout(timeout);

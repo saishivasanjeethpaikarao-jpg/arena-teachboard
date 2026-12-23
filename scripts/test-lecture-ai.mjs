@@ -149,3 +149,23 @@ clearLectureAiCache();
   console.log('PASS per-point validation: valid Hinglish pages kept, only invalid page retried');
 }
 console.log('PARTIAL-KEEP PASS all');
+
+// Unit-aware validation (live v2.26): 12.5 lakh sq km AREA must not
+// become 12.5 thousand years DURATION; extent must not vanish.
+clearLectureAiCache();
+{
+  const { validatePointUnits } = await import('../server/lectureAi.js');
+  const slide = 'Indus Valley Civilisation Samay: 3300-1300 BCE Kshetrafal: lagbhag 12.5 lakh sq km';
+  assert(!validatePointUnits('Teacher says: "Ye sabhyata 12.5 thousand years tak chali."', slide), 'area->duration misuse rejected');
+  assert(!validatePointUnits('Teacher says: "Samay 3300-1300 BCE hai."', slide), 'extent missing rejected');
+  assert(!validatePointUnits('Teacher says: "Kshetrafal 12.5 thousand sq km hai."', slide), 'lakh->thousand scale rejected');
+  assert(validatePointUnits('Teacher says: "Samay 3300-1300 BCE, kshetrafal 12.5 lakh sq km." Board work: • Area 12.5 lakh square kilometres', slide), 'correct area passes');
+  const slides = [{ page: 1, text: slide }];
+  const mock = async (url) => url.includes('groq.com')
+    ? ok(['Teacher says: "Ye sabhyata 12.5 thousand years tak chali, samay 3300-1300 BCE."'])
+    : ok(['Teacher says: "Samay 3300-1300 BCE hai aur kshetrafal 12.5 lakh sq km hai."']);
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
+  assert(r.aiCount === 1 && r.points[0].includes('12.5 lakh sq km') && !r.points[0].includes('thousand years'), 'unit misuse retried on other provider');
+  console.log('PASS unit-aware: 12.5 lakh sq km area only, misuse/extent-missing rejected and retried');
+}
+console.log('UNIT PASS all');

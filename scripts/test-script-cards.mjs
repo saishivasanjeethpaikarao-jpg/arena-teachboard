@@ -1,0 +1,46 @@
+// Exact regression tests (live v2.26): AI final page collapsed
+// sections inline -> no interactive cards / no tap reveal. The
+// normalizer must turn ANY AI formatting into canonical section
+// lines the panel renders as cards.
+import { buildSync } from 'esbuild';
+buildSync({
+  entryPoints: ['src/lib/lecturePlan.ts'],
+  bundle: true, format: 'esm', platform: 'neutral',
+  outfile: '/tmp/lecturePlan-test.mjs', logLevel: 'silent',
+});
+const { normalizeScriptSections, assembleClassroomParts } = await import('/tmp/lecturePlan-test.mjs');
+function assert(cond, msg) { if (!cond) { console.error('FAIL', msg); process.exit(1); } }
+
+// Collapsed inline AI page (sections run together, pipe + bold + dash)
+const collapsed = 'PART 27 — Revision (Slide 27) **Teacher says:** "Aaj revision karte hain, samay 3300-1300 BCE, kshetrafal 12.5 lakh sq km." Students: "Harappa!" Important facts (Board work): • Samay 3300-1300 BCE • Kshetrafal 12.5 lakh sq km | Teacher asks: "Great Bath kahan mila?" Expected answer: Mohenjodaro Memory trick — Great Bath = Mohenjodaro Exam alert: Lothal se confuse mat hona Final Revision — Rapid Fire: Teacher asks: "Harappa ki khudai kisne ki?" Expected answer: Daya Ram Sahni Teacher asks: "Dockyard kahan tha?" Expected answer: Lothal Closing statement: "Dhanyavaad students."';
+const n = normalizeScriptSections(collapsed);
+console.log(n);
+const lines = n.split('\n');
+const starts = (label) => lines.filter((l) => l.toLowerCase().startsWith(label.toLowerCase())).length;
+assert(starts('Teacher says:') === 1, 'teacher says card line');
+assert(starts('Students response:') === 1, 'students chip line');
+assert(starts('Important facts (Board work):') === 1, 'board work card line');
+assert(lines.filter((l) => l.startsWith('•')).length === 2, 'board bullets split');
+assert(starts('Teacher asks:') === 3, `teacher asks x3 got ${starts('Teacher asks:')}`);
+assert(starts('Expected answer:') === 3, `tap-reveal answers x3 got ${starts('Expected answer:')}`);
+assert(starts('Memory trick:') === 1, 'memory trick card');
+assert(starts('Exam alert:') === 1, 'exam alert card');
+assert(starts('Final Revision') === 1, 'rapid fire header');
+assert(starts('Closing statement:') === 1, 'closing card');
+assert(!lines.some((l) => l.includes('| Teacher')), 'no pipe-collapsed sections');
+console.log('PASS collapsed AI page -> canonical card lines, 3 tap-reveal answers');
+
+// Assemble: AI segment inline on last page still gets cards + tail
+const slides = [
+  { page: 1, lines: ['Indus Valley Civilisation', 'Samay: 3300-1300 BCE', 'Kshetrafal: 12.5 lakh sq km'] },
+  { page: 2, lines: ['Great Bath Mohenjodaro'] },
+];
+const script = assembleClassroomParts(
+  ['Teacher says: "Samay 3300-1300 BCE hai, kshetrafal 12.5 lakh sq km hai." Expected answer: 3300-1300 BCE',
+   collapsed],
+  slides, 'hinglish', '01-indus.pdf');
+const last = script.points[1].split('\n');
+assert(last.filter((l) => l.startsWith('Expected answer:')).length >= 3, 'assembled last page reveal cards');
+assert(!script.points.join('\n').includes('Target audience'), 'no target audience line');
+console.log('PASS assembleClassroomParts normalizes AI segments');
+console.log('CARDS PASS all');

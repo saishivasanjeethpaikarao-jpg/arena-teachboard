@@ -18,13 +18,14 @@ import {
   extractSlideTexts,
   LECTURE_PLAN_MAX_SLIDES,
   parsePlanText,
+  normalizeScriptSections,
   sanitizeCueText,
   type LectureLanguage,
 } from '../lib/lecturePlan';
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 10;
+const PLAN_VERSION = 11;
 
 interface StoredCue {
   points: string[];
@@ -354,7 +355,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   // styled table, Teacher asks with tap-to-reveal Expected answer,
   // Memory trick card, Exam alert warning card.
   const renderScript = (text: string) => {
-    const lines = text.split('\n');
+    const lines = normalizeScriptSections(text).split('\n');
     const out: React.ReactNode[] = [];
     let i = 0;
     const dark = presentMode;

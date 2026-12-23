@@ -1123,6 +1123,66 @@ function rapidFireAndClosing(slides: SlideText[], language: LectureLanguage): st
 }
 
 /**
+ * Normalize any script point (AI or Smart) into canonical section
+ * lines so the panel ALWAYS renders interactive cards. Live v2.26:
+ * the final AI page collapsed sections inline ("Teacher says: ...
+ * Expected answer: ... Memory trick: ..." in one line, or pipe
+ * separated), so no tap-to-reveal answer card appeared. This splits
+ * inline / pipe / bold / dash-labelled sections onto their own
+ * lines and canonicalizes label variants.
+ */
+const SECTION_LABELS = [
+  "TEACHER'S CLASSROOM SCRIPT",
+  'Important facts (Board work)',
+  'Table (Board work)',
+  'Board work',
+  'Teacher says',
+  'Students response',
+  'Teacher asks',
+  'Expected answer',
+  'Memory trick',
+  'Memory hook',
+  'Exam alert',
+  'Exam trap',
+  'Final Revision — Rapid Fire',
+  'Final Revision - Rapid Fire',
+  'Final Revision',
+  'Closing statement',
+  'Examples Q&A',
+  'Chapter',
+];
+export function normalizeScriptSections(text: string): string {
+  let t = String(text || '');
+  // Markdown heading/bold wrappers around labels, pipe separators.
+  t = t.replace(/\*\*(Teacher says|Students response|Students|Important facts \(Board work\)|Table \(Board work\)|Board work|Teacher asks|Expected answer|Memory trick|Memory hook|Exam alert|Exam trap|Closing statement|Final Revision[^:*]*)\s*:?\*\*/gi, '$1:');
+  t = t.replace(/(^|\n)\s*#{1,4}\s*/g, '$1');
+  t = t.replace(/\s*\|\s*(?=(Teacher says|Students response|Students|Important facts|Table \(Board work\)|Board work|Teacher asks|Expected answer|Memory trick|Memory hook|Exam alert|Exam trap|Final Revision|Closing statement|Examples Q&A|Option [A-D]|PART \d+)\b)/gi, '\n');
+  // Label variants -> canonical.
+  t = t.replace(/\bStudents\s*:/gi, 'Students response:');
+  t = t.replace(/(^|\n|\s)Board work\s*:/gi, '$1Important facts (Board work):');
+  t = t.replace(/\bMemory hook\s*:/gi, 'Memory trick:');
+  // Dash-labelled sections -> colon.
+  for (const label of SECTION_LABELS) {
+    if (label.includes('—') || label.includes('-')) continue;
+    const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    t = t.replace(new RegExp(`\\b(${esc})\\s*[—–-]\\s+`, 'gi'), '$1: ');
+  }
+  // Every section label starts its own line, wherever it appears.
+  for (const label of SECTION_LABELS) {
+    const esc = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    t = t.replace(new RegExp(`([^\\n])\\s+(${esc}\\s*:)`, 'gi'), '$1\n$2');
+  }
+  t = t.replace(/([^\n])\s+(PART \d+\s*[—–-])/gi, '$1\n$2');
+  t = t.replace(/([^\n])\s+(Option [A-D]\s*:)/gi, '$1\n$2');
+  // Inline board-work bullets -> one bullet per line.
+  t = t.replace(/\s+•\s+/g, '\n• ');
+  // Rapid-fire Q&A written as "Q: ... A: ..." pairs.
+  t = t.replace(/(^|\n|\s)Q\s*:\s*/g, '$1Teacher asks: ');
+  t = t.replace(/\s+A\s*:\s*/g, '\nExpected answer: ');
+  return t.split('\n').map((l) => l.trim()).filter(Boolean).join('\n');
+}
+
+/**
  * Per-page assembly (Shiv clarification 23 Dec 2026): one point per
  * PPT page, direct speakable classroom script for THAT page, page
  * sync preserved. Part/topic header per page; script header on page
@@ -1150,7 +1210,7 @@ export function assembleClassroomParts(
     }
     head.push(`PART ${i + 1} — ${topic} (Slide ${slide.page})`);
     const tail = i === slides.length - 1 ? `\n\n${rapidFireAndClosing(slides, language)}` : '';
-    return localizePlan([`${head.join('\n')}\n${segments[i] || ''}${tail}`], language)[0];
+    return localizePlan([`${head.join('\n')}\n${normalizeScriptSections(segments[i] || '')}${tail}`], language)[0];
   });
   return { points, partStarts: slides.map((_, i) => i), segments };
 }
