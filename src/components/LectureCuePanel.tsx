@@ -26,8 +26,10 @@ import {
 import { runLectureAiEngine } from '../lib/lectureAiEngine';
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
-/** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 16;
+/** Bump to regenerate stored auto/AI points. Landed aiPoints are
+ * NEVER cleared by a bump — they seed the new plan (cache reset
+ * issue: every bump wiped aiCount back to 0). */
+const PLAN_VERSION = 17;
 
 interface StoredCue {
   points: string[];
@@ -102,7 +104,9 @@ function loadStored(code: string): StoredCue {
       language: parsed.language === 'english' ? 'english' : 'hinglish',
       planLanguage: parsed.planLanguage === 'english' || parsed.planLanguage === 'hinglish' ? parsed.planLanguage : undefined,
       aiCount: typeof parsed.aiCount === 'number' ? parsed.aiCount : undefined,
-      aiPoints: staleAuto || !Array.isArray(parsed.aiPoints) ? undefined : parsed.aiPoints.map((p) => (typeof p === 'string' && p ? p : null)),
+      // Preserve landed AI pages across PLAN_VERSION bumps: points
+      // regenerate (Smart format may change), aiPoints seed them.
+      aiPoints: !Array.isArray(parsed.aiPoints) ? undefined : parsed.aiPoints.map((p) => (typeof p === 'string' && p ? p : null)),
     };
   } catch {
     return fallback;
@@ -234,7 +238,9 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         setPendingReplaceKey('');
         // Seed from previously landed AI pages (same deck+language):
         // progress/aiCount start from there, never reset to 0.
-        const seedAi = (current.fileKey === fileKey && (current.planLanguage ?? 'hinglish') === language && current.planVersion === PLAN_VERSION)
+        // Seed regardless of planVersion: a version bump must not
+        // clear landed AI pages (same deck + language only).
+        const seedAi = (current.fileKey === fileKey && (current.planLanguage ?? 'hinglish') === language)
           ? (current.aiPoints || []) : [];
         const progressAiSeed = new Map<number, string>();
         seedAi.forEach((pt, i) => { if (pt && i < smartScript.segments.length) { smartScript.segments[i] = pt; progressAiSeed.set(i, pt); } });

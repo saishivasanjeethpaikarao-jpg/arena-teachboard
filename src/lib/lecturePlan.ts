@@ -333,6 +333,35 @@ export function salvageNumericFacts(s: string): string[] {
   return [...new Set(found)];
 }
 
+/**
+ * Salvage context nouns from fragmented Hindi (live slide 15): the
+ * nouns themselves extract broken — "लिचा ह्न" (चिह्न), "म हा र"
+ * (मुहरें), "$ 1 मिमी लिला या न … 2025" (prize) — so readableLines
+ * dropped them and only bare "Numbers: 375–400 • 2000 • 2025"
+ * survived, unlabelled on the board despite clean-Hindi tests
+ * passing. Despace the line and match the fragmented noun shapes;
+ * emit a clean labelled context line so numberFactsOf can label.
+ */
+export function salvageContextLines(s: string): string[] {
+  const text = stripBoxes(s);
+  const despaced = text.replace(/[\s|•·.,:;()[\]{}<>*\-–—/\\]+/g, '');
+  const out: string[] = [];
+  const range = text.match(/\b(\d{3,4})\s*[-–—]\s*(\d{2,4})\b/);
+  if (range && /चिह्न|चिन्ह|लिचाह्न|सिचीह्न|लिचाह|symbols?|signs?/i.test(despaced)) {
+    out.push(`चिह्न: ${range[1]}–${range[2]}`);
+  }
+  const count = text.match(/\b(\d{3,5})(\+)?\b/);
+  if (count && !range && /मुहर|महार|मीहर|seals?/i.test(despaced)) {
+    const plus = count[2] || new RegExp(`${count[1]}(स|से|अधिक)`).test(despaced) ? '+' : '';
+    out.push(`मुहरें: ${count[1]}${plus}`);
+  }
+  const year = text.match(/\b(19|20)\d{2}\b/);
+  if (year && /पुरस्कार|इनाम|prize|award|मिमील|मिलियन|\$1/i.test(despaced)) {
+    out.push(`पुरस्कार: ${year[0]}`);
+  }
+  return out;
+}
+
 /** Keep only readable lines; salvage clean English phrases from garble. */
 export function readableLines(lines: string[]): string[] {
   const out: string[] = [];
@@ -343,8 +372,18 @@ export function readableLines(lines: string[]): string[] {
     if (!isGarbledText(cleaned)) {
       out.push(stripHeaderNoise(sanitizeCueText(cleaned)));
     } else {
+      out.push(...salvageContextLines(cleaned));
       out.push(...salvageCleanPhrases(cleaned).map(stripHeaderNoise));
       numerics.push(...salvageNumericFacts(cleaned));
+    }
+  }
+  // Prize context can span two fragmented lines (live slide 15:
+  // "$ 1 मिमी लिला या न …" then "(… 2025)"): label the salvaged
+  // year from slide-level context, never leave it bare.
+  const slideDespaced = lines.join(' ').replace(/[\s|•·.,:;()[\]{}<>*\-–—/\\]+/g, '');
+  if (/पुरस्कार|इनाम|prize|award|मिमील|मिलियन|\$1/i.test(slideDespaced)) {
+    for (const n of numerics) {
+      if (/^(19|20)\d{2}$/.test(n) && !out.some((l) => l.includes(n))) out.push(`पुरस्कार: ${n}`);
     }
   }
   const result = [...new Set(out.filter(Boolean))];

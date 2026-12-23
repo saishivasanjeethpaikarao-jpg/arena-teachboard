@@ -102,3 +102,43 @@ console.log('PAGE23 PASS all');
   assert(buildClassroomScript(slides.slice(0,2),'hinglish','01-indus.pdf').points[0].includes('3300'), 'period range kept');
   console.log('PASS slide15 number context: symbols/seals counts, prize year, no Samay Kaal/BCE');
 }
+
+// Slide 15 EXACT live extraction (fragmented Hindi): context nouns
+// extract broken, clean-Hindi test above passed but live board was
+// bare 2000/2025. Salvage must label from fragmented lines.
+{
+  const { buildClassroomScript, readableLines } = await import('/tmp/lecturePlan-test.mjs');
+  const live15 = [
+    'प्रा ची न इ ति हा स • HISTORY',
+    'पा, जा 15 / 27',
+    '▸ सिची ह्न सW ख् या : ला ग भी ग 375–400 लिचा ह्न पू ह चा न< गए हI ।',
+    '▸ पा दो थाF : चा ट ( chert ) न मी कां पू र त्थ < कां घ न कां  र वा ज़ें न।',
+    '▸ म हा र7 : अ मिधु कां ता र स् टm ट इट ( मी ला या मी पू त्थ र ) कां  ; अब ता कां 2000 स<',
+    '▸ उ पा या= गा : था= लिला याW वा स मी न पू र मी हर — स् वा मिमी त् वा वा स र क्षा  कां ',
+    'म हा र पा र सW भ  स्  म का न म पा दो अW तिका हा=  था । र= ची का थ् या : सिं सU धु  लिला विपू पू ढ़ी न< पू र $ 1 मिमी लिला या न इ न मी कां  घ* ष र्णा  ई हु',
+    'ह= ( ता मिमी ला न ड सर कां  र , 2025) — आ जो ता कां कां * ई सफ ला न हh !',
+  ];
+  const readable = readableLines(live15);
+  assert(readable.includes('चिह्न: 375–400'), `fragmented symbols salvaged: ${readable}`);
+  assert(readable.includes('मुहरें: 2000+'), `fragmented seals salvaged: ${readable}`);
+  assert(readable.includes('पुरस्कार: 2025'), `fragmented prize salvaged: ${readable}`);
+  const p = buildClassroomScript([
+    { page: 1, lines: ['Indus Valley Civilisation', 'Samay: 3300-1300 BCE'] },
+    { page: 15, lines: live15 },
+  ], 'hinglish', '01-indus.pdf').points[1];
+  assert(p.includes('Symbols (चिह्न): 375–400'), 'live symbols labelled');
+  assert(p.includes('Seals (मुहरें): 2000+'), 'live seals labelled');
+  assert(p.includes('Prize year (पुरस्कार): 2025'), 'live prize labelled');
+  assert(!/• 375[–-]400\n|• 2000\n|• 2025\n/.test(p), `no bare board numbers live: ${p}`);
+  assert(!/Samay Kaal|375[–-]400 BCE/.test(p), 'no Samay Kaal/BCE live');
+  console.log('PASS slide15 EXACT live fragmented extraction labelled');
+}
+// PLAN bump must not clear aiPoints (cache reset issue)
+{
+  const fs = await import('fs');
+  const panel = fs.readFileSync('src/components/LectureCuePanel.tsx', 'utf8');
+  assert(!/aiPoints: staleAuto/.test(panel), 'loadStored preserves aiPoints on stale version');
+  assert(!/planVersion === PLAN_VERSION\)\s*\n?\s*\? \(current\.aiPoints/.test(panel), 'seed ignores planVersion');
+  assert(/current\.fileKey === fileKey && \(current\.planLanguage/.test(panel), 'seed same deck+language');
+  console.log('PASS PLAN bump preserves aiPoints');
+}
