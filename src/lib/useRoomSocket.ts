@@ -436,7 +436,17 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const undoStroke = useCallback(
     (page: number) => {
-      socketRef.current?.emit('undo-stroke', { code: roomCode, page });
+      let removedId: string | undefined;
+      setRoomState((prev) => {
+        if (!prev) return prev;
+        const key = String(page);
+        const list = prev.strokesByPage[key] || [];
+        if (!list.length) return prev;
+        removedId = list[list.length - 1].id;
+        return { ...prev, strokesByPage: { ...prev.strokesByPage, [key]: list.slice(0, -1) },
+          redoCountByPage: { ...(prev.redoCountByPage || {}), [key]: (prev.redoCountByPage?.[key] || 0) + 1 } };
+      });
+      socketRef.current?.emit('undo-stroke', { code: roomCode, page, strokeId: removedId });
     },
     [roomCode]
   );

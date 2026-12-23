@@ -25,7 +25,7 @@ import {
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 13;
+const PLAN_VERSION = 14;
 
 interface StoredCue {
   points: string[];
@@ -53,6 +53,7 @@ interface LectureCuePanelProps {
   fileName: string | null;
   currentPage: number;
   presentMode: boolean;
+  sidePanelOpen?: boolean;
   /** Present-mode Hide: panel and pill must disappear completely. */
   presentControlsHidden: boolean;
   recordSource: 'tab' | 'window' | 'screen';
@@ -82,7 +83,7 @@ function loadStored(code: string): StoredCue {
       points: staleAuto ? [] : Array.isArray(parsed.points)
         ? parsed.points
             .filter((p) => typeof p === 'string')
-            .map((p) => p.split('\n').map(sanitizeCueText).filter(Boolean).join('\n'))
+            .map((p) => p.replace(/\s*=?\s*\(\d{3,4}\)/g, '').split('\n').map(sanitizeCueText).filter(Boolean).join('\n'))
             .filter(Boolean)
         : [],
       index: typeof parsed.index === 'number' ? parsed.index : 0,
@@ -119,6 +120,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   fileName,
   currentPage,
   presentMode,
+  sidePanelOpen,
   presentControlsHidden,
   recordSource,
 }) => {
@@ -540,7 +542,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       ref={panelRef}
       tabIndex={0}
       aria-label="Lecture cue plan, sirf teacher ke liye"
-      className={`fixed right-2 z-40 flex w-[min(440px,calc(100vw-16px))] flex-col overflow-hidden rounded-2xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
+      className={`fixed z-40 flex w-[min(440px,calc(100vw-16px))] ${!presentMode && sidePanelOpen ? 'right-2 lg:right-[332px]' : 'right-2'} flex-col overflow-hidden rounded-2xl shadow-2xl ring-1 outline-none focus:ring-2 focus:ring-[#7E03FC] ${
         presentMode
           ? 'top-2 bottom-2 bg-slate-900/95 text-white ring-white/20 backdrop-blur-md'
           : 'top-[132px] bottom-2 bg-white text-slate-900 ring-slate-200'

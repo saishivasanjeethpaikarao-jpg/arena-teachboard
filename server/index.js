@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.30.1', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.31.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -1058,7 +1058,7 @@ io.on('connection', (socket) => {
     if (!room.strokesByPage[pageKey]) {
       room.strokesByPage[pageKey] = [];
     }
-    if (room.strokesByPage[pageKey].length < 5000 && !room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
+    if (!room.undoneStrokeIds?.[stroke.id] && room.strokesByPage[pageKey].length < 5000 && !room.strokesByPage[pageKey].some((s) => s.id === stroke.id)) {
       room.strokesByPage[pageKey].push(stroke);
       if (room.redoByPage && room.redoByPage[pageKey]) {
         room.redoByPage[pageKey] = [];
@@ -1132,16 +1132,18 @@ io.on('connection', (socket) => {
     socket.to(room.code).emit('viewport-updated', { viewport: room.viewport });
   });
 
-  socket.on('undo-stroke', async ({ code, page: rawPage }) => {
+  socket.on('undo-stroke', async ({ code, page: rawPage, strokeId }) => {
     let page = rawPage;
     const room = await joinedRoom(code);
     const p = room && validPage(room, page);
     if (!room || !p) return;
     page = p;
     const pageKey = String(page);
+    if (strokeId) { room.undoneStrokeIds = room.undoneStrokeIds || {}; room.undoneStrokeIds[String(strokeId).slice(0,64)] = 1; }
     const list = room.strokesByPage[pageKey] || [];
-    if (list.length > 0) {
-      const removed = list.pop();
+    const idx = strokeId ? list.findIndex((s) => s.id === strokeId) : list.length - 1;
+    if (idx >= 0) {
+      const [removed] = list.splice(idx, 1);
       room.strokesByPage[pageKey] = list;
       if (!room.redoByPage) room.redoByPage = {};
       if (!room.redoByPage[pageKey]) room.redoByPage[pageKey] = [];

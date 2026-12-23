@@ -1999,6 +1999,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
         fileName={roomState?.fileName || null}
         currentPage={currentPage}
         presentMode={presentMode}
+        sidePanelOpen={showQrPanel}
         presentControlsHidden={presentControlsHidden}
         recordSource={recordSource}
       />

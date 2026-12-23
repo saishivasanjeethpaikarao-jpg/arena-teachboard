@@ -85,7 +85,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
       {/* Floating Apple-style Top-Center Toast Popups */}
       <div
-        className="pointer-events-none fixed top-4 right-4 left-4 z-[90] mx-auto flex max-w-md flex-col items-center gap-2 sm:top-5"
+        className="pointer-events-none fixed right-4 bottom-24 left-4 z-[90] mx-auto flex max-w-md flex-col items-center gap-2"
         aria-live="polite"
       >
         <AnimatePresence>
