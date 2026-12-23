@@ -741,14 +741,13 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     }
   }, []);
 
-  // Phone fullscreen Pause/Play/Stop controls the laptop recorder.
+  // Phone fullscreen Pause/Play controls the laptop recorder.
   useEffect(() => {
     if (!recordingCommand) return;
     if (recordingCommand.id <= lastRecordingCommandIdRef.current) return;
     lastRecordingCommandIdRef.current = recordingCommand.id;
-    if (recordingCommand.action === 'stop') stopRecording();
-    else setRecordingPause(recordingCommand.action === 'pause');
-  }, [recordingCommand, setRecordingPause, stopRecording]);
+    setRecordingPause(recordingCommand.action === 'pause');
+  }, [recordingCommand, setRecordingPause]);
 
   const toggleRecording = async () => {
     if (recording && mediaRecorderRef.current) {
@@ -1797,7 +1796,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               paused in fullscreen/Present, timer + Pause/Play + Stop stay
               visible and reachable even after Hide hides the toolbar. */}
           {recording && presentMode && (
-            <div data-recording-controls className="fixed top-3 right-3 z-50 flex h-11 max-w-[calc(100vw-1.5rem)] items-center gap-1.5 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md sm:top-4 sm:right-4 sm:gap-2" role="status" aria-live="polite">
+            <div data-recording-controls className="fixed top-3 left-3 z-50 flex h-11 max-w-[calc(100vw-1.5rem)] items-center gap-1.5 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md sm:top-4 sm:left-4 sm:gap-2" role="status" aria-live="polite">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${recordingPaused ? 'bg-amber-400' : 'bg-red-500 animate-pulse'}`} />
               {recordingPreviewStream && (
                 <video ref={presentPreviewVideoRef} muted playsInline className="hidden h-8 w-14 shrink-0 rounded-md bg-black object-contain sm:block" title="Exact recording preview" />

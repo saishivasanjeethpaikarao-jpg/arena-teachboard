@@ -913,6 +913,11 @@ export function analyzeSlide(linesRaw:string[],page:number){
   // Bare/parenthesized year line ("(1980)") is extraction garble, never
   // a fact — drop it so it cannot reach body/board/trap (live page 3).
   if(lines.length>1) lines=lines.filter(l=>!/^\(?\d{3,4}\)?[.)]?$/.test(clean(l)));
+  { // Parenthesized garble years anywhere: "hai=(1980)" (live page 3).
+    const eps0=lines.flatMap(l=>[...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap(m=>[m[1],m[2]]));
+    const g0=(y:string)=>eps0.some(e=>e.length===y.length&&[...e].filter((c,i)=>c!==y[i]).length===1);
+    lines=lines.map(l=>clean(l.replace(/\s*=?\s*\((\d{3,4})\)/g,(m,y)=>g0(y)?'':m))).filter(Boolean);
+  }
   { // Stored "Numbers: 2600-1900 • 1980" line: strip garble-year tokens.
     const eps=lines.flatMap(l=>[...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap(m=>[m[1],m[2]]));
     const garble=(y:string)=>eps.some(e=>e.length===y.length&&[...e].filter((c,i)=>c!==y[i]).length===1);
@@ -1252,6 +1257,10 @@ export function assembleClassroomParts(
     const transition = nextA ? `\nTransition: Ab hum agle part mein **${nextA.heading}** par chalenge — ye isi kahani ka agla hissa hai.` : '';
     const tail = i === slides.length - 1 ? `\n\n${rapidFireAndClosing(slides, language)}` : transition;
     let segment = normalizeScriptSections(segments[i] || '');
+    if (i === 0 && !/Teacher says:\s*"(Namaste|Welcome|Good morning)/i.test(segment)) {
+      const greet = language === 'english' ? 'Welcome, students. ' : 'Namaste doston, welcome. ';
+      segment = segment.replace(/(Teacher says:\s*")/i, `$1${greet}`);
+    }
     if (i > 0) {
       // Welcome/Namaste only on page 1; later pages continue the flow.
       segment = segment.replace(/(Teacher says:\s*")\s*(Namaste|Welcome|Good morning|Good afternoon|Swagat hai)[^.!?"]*[.!?]\s*/gi, '$1');

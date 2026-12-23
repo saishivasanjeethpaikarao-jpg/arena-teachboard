@@ -465,6 +465,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     return out;
   };
 
+  const scriptNode = useMemo(() => (points[index] ? renderScript(points[index]) : null), [points, index, presentMode, revealed, fontScale]);
   const sourceLabel = useMemo(() => {
     if (generating && aiProgress) return en ? `AI Pro building… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready)` : `AI Pro ban raha hai… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready hai)`;
     if (generating) return en ? 'Building your plan…' : 'Plan ban raha hai…';
@@ -545,7 +546,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           : 'top-[132px] bottom-2 bg-white text-slate-900 ring-slate-200'
       }`}
     >
-      <div className="flex items-center gap-2 px-3 pt-2 pb-1.5">
+      <div className="flex items-center gap-3 px-4 pt-3 pb-2">
         <div className="min-w-0 flex-1">
           <h3 className="flex items-center gap-1.5 text-sm font-bold whitespace-nowrap">
             <ListChecks className="h-4 w-4 shrink-0 text-[#7E03FC]" />
@@ -659,7 +660,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         </p>
       )}
 
-      <div ref={scrollRef} data-testid="lecture-script-scroll" className="min-h-0 flex-1 scroll-smooth overflow-y-auto px-3.5 pb-2">
+      <div ref={scrollRef} data-testid="lecture-script-scroll" className="min-h-0 flex-1 scroll-smooth overflow-y-auto px-4 pb-3">
         {generating && points.length === 0 ? (
           <p className="flex items-center gap-2 py-4 text-sm font-semibold">
             <Sparkles className="h-5 w-5 animate-pulse text-[#7E03FC]" />
@@ -721,7 +722,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <p title="Is slide ka bolne ka time aur poora plan time" className={`truncate text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
               {en ? 'Say this now' : 'Ab ye boliye'} • {index + 1}/{points.length} <span className="text-violet-600 normal-case">• ⏱ {fmtShortTime(estimateSpeakingSeconds(points[index]))} • {en ? 'total' : 'poora'} {fmtShortTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</span>
             </p>
-            <div data-testid="lecture-script" className="mt-2 break-words">{renderScript(points[index])}</div>
+            <div data-testid="lecture-script" className="mt-2 break-words">{scriptNode}</div>
 
             {points[index + 1] && (
               <div className={`mt-3 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>

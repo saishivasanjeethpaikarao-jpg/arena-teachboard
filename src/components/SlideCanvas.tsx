@@ -128,12 +128,26 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
-  const [eraserPoint, setEraserPoint] = useState<Point | null>(null);
-  // Tool cursor preview (Shiv, 23 Dec): small point matching the tool
-  // — pen dot, highlighter marker, eraser ring, laser glow — never a
-  // + crosshair or big arrow over the slide.
-  const [hoverPoint, setHoverPoint] = useState<Point | null>(null);
+  // Tool cursor preview (Shiv, 23 Dec): small point matching the tool.
+  // rAF + transform only, NO React state per pointermove (lag fix):
+  // pointermove writes a ref, one animation frame moves the div.
+  const cursorRef = useRef<HTMLDivElement>(null);
+  const cursorPointRef = useRef<Point | null>(null);
+  const cursorRafRef = useRef<number | null>(null);
+  const moveCursor = (pt: Point | null) => {
+    cursorPointRef.current = pt;
+    if (cursorRafRef.current !== null) return;
+    cursorRafRef.current = requestAnimationFrame(() => {
+      cursorRafRef.current = null;
+      const el = cursorRef.current; const q = cursorPointRef.current;
+      if (!el) return;
+      if (!q) { el.style.opacity = '0'; return; }
+      el.style.opacity = el.dataset.opacity || '1';
+      el.style.transform = `translate3d(${q.x * stageSizeRef.current.width}px, ${q.y * stageSizeRef.current.height}px, 0) translate(-50%, -50%)`;
+    });
+  };
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const stageSizeRef = useRef(stageSize); stageSizeRef.current = stageSize;
 
   const activeStrokeRef = useRef<Stroke | null>(null);
   const isLaserActiveRef = useRef(false);
@@ -444,8 +458,8 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     drawCanvasRef.current.setPointerCapture(e.pointerId);
 
     const pt = getNormalizedPoint(e);
-    if (tool === 'eraser') setEraserPoint(pt);
-    if (e.pointerType !== 'touch') setHoverPoint(pt);
+    moveCursor(pt);
+    if (e.pointerType !== 'touch') moveCursor(pt);
 
     if (tool === 'laser') {
       isLaserActiveRef.current = true;
@@ -477,7 +491,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawCanvasRef.current) return;
     if (e.pointerType !== 'touch' && interactive && tool !== 'pan') {
-      setHoverPoint(getNormalizedPoint(e));
+      moveCursor(getNormalizedPoint(e));
     }
 
     if (panStartRef.current && onViewportChange) {
@@ -506,14 +520,14 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     if (!activeStrokeRef.current) {
       if (tool === 'eraser' && interactive) {
-        setEraserPoint(getNormalizedPoint(e));
+        moveCursor(getNormalizedPoint(e));
       }
       return;
     }
     e.preventDefault();
 
     const pt = getNormalizedPoint(e);
-    if (tool === 'eraser') setEraserPoint(pt);
+    moveCursor(pt);
     const pts = activeStrokeRef.current.points;
     const prev = pts[pts.length - 1];
 
@@ -571,7 +585,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
       return;
     }
 
-    setEraserPoint(null);
+    moveCursor(null);
     if (!activeStrokeRef.current) return;
     e.preventDefault();
 
@@ -591,7 +605,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
   const cancelPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
     try { drawCanvasRef.current?.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
     panStartRef.current = null;
-    setEraserPoint(null);
+    moveCursor(null);
     cancelActiveStroke();
   };
 
@@ -739,7 +753,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
             onPointerCancel={cancelPointer}
-            onPointerLeave={() => { setHoverPoint(null); setEraserPoint(null); }}
+            onPointerLeave={() => moveCursor(null)}
             className={`absolute inset-0 block ${
               tool === 'pan' || (!interactive && allowPanOnDrag)
                 ? 'touch-draw-surface cursor-grab active:cursor-grabbing'
@@ -752,36 +766,14 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
           {/* Tool cursor preview: pen = small dot in pen colour/size,
               highlighter = larger translucent marker point, laser =
               glowing dot. Eraser ring below. Move/pan keeps grab hand. */}
-          {interactive && hoverPoint && stageSize.width > 0 && (tool === 'pen' || tool === 'highlighter' || tool === 'laser') && (
-            <div
-              data-tool-cursor={tool}
-              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full"
-              style={{
-                left: `${hoverPoint.x * 100}%`,
-                top: `${hoverPoint.y * 100}%`,
-                width: tool === 'laser' ? 14 : Math.max(tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
-                height: tool === 'laser' ? 14 : Math.max(tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
-                backgroundColor: tool === 'laser' ? '#ef4444' : color,
-                opacity: tool === 'highlighter' ? 0.35 : tool === 'pen' ? Math.max(0.35, strokeOpacity) : 1,
-                border: tool === 'laser' ? '2px solid #fff' : '1.5px solid rgba(255,255,255,0.9)',
-                boxShadow: tool === 'laser'
-                  ? '0 0 14px rgba(239,68,68,0.95), 0 0 4px rgba(239,68,68,0.9)'
-                  : '0 0 0 1px rgba(15,23,42,0.35)',
-              }}
-            />
-          )}
-
-          {/* Eraser size ring: shows exactly what will be erased */}
-          {tool === 'eraser' && (eraserPoint || hoverPoint) && stageSize.width > 0 && (
-            <div
-              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-700/70 bg-white/25"
-              style={{
-                left: `${(eraserPoint || hoverPoint)!.x * 100}%`,
-                top: `${(eraserPoint || hoverPoint)!.y * 100}%`,
-                width: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
-                height: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
-              }}
-            />
+          {interactive && stageSize.width > 0 && tool !== 'pan' && (
+            <div ref={cursorRef} data-tool-cursor={tool} data-opacity={tool === 'highlighter' ? 0.35 : tool === 'pen' ? Math.max(0.35, strokeOpacity) : 1} className="pointer-events-none absolute top-0 left-0 z-20 rounded-full will-change-transform" style={{ opacity: 0,
+              width: tool === 'laser' ? 14 : Math.max(tool === 'eraser' ? 10 : tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'eraser' ? 0.032 : tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
+              height: tool === 'laser' ? 14 : Math.max(tool === 'eraser' ? 10 : tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'eraser' ? 0.032 : tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
+              backgroundColor: tool === 'eraser' ? 'rgba(255,255,255,0.25)' : tool === 'laser' ? '#ef4444' : color,
+              border: tool === 'eraser' ? '2px solid rgba(51,65,85,0.7)' : tool === 'laser' ? '2px solid #fff' : '1.5px solid rgba(255,255,255,0.9)',
+              boxShadow: tool === 'laser' ? '0 0 14px rgba(239,68,68,0.95)' : '0 0 0 1px rgba(15,23,42,0.35)',
+            }} />
           )}
 
           {/* Live Laser Pointer Overlay */}
