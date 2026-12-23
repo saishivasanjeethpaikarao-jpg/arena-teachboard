@@ -187,3 +187,27 @@ clearLectureAiCache();
   console.log('PASS page2/3: credits stripped, personality/greeting/full-English rejected, Hinglish passes');
 }
 console.log('CREDITS-HINGLISH PASS all');
+
+// v2.29 regression: v2.28 validation rejected most valid Hinglish
+// (aiCount 3/27). Loosened Hinglish/personality/greeting, reasons logged.
+clearLectureAiCache();
+{
+  const { validatePointFacts, pointRejectionReason } = await import('../server/lectureAi.js');
+  // English-heavy but real Hinglish dialogue (fact-dense slide) passes
+  const mixed = 'Teacher says: "Is slide mein Great Bath, Mohenjodaro, dockyard Lothal, granary Harappa aur standard bricks 4:2:1 ratio ke saath diye gaye hain, ye sab town planning ke important points hain aur exam mein baar baar poochhe jaate hain isliye inhe jagah ke saath jod kar yaad rakhiye." Students response: "Ji"';
+  assert(validatePointLanguage(mixed, 'hinglish'), 'english-heavy hinglish passes');
+  const bold = '**Teacher says:** "Today we will study the mature period of this civilisation and understand how the cities were planned with wide roads and covered drains in every house of the settlement during this long phase." Students response: "Yes"';
+  assert(!validatePointLanguage(bold, 'hinglish'), 'bold-label full English still rejected');
+  // Legit personality (discovery slide) passes; credit personality rejected
+  assert(validatePointFacts('Teacher says: "Daya Ram Sahni ek important personality the, unhone 1921 mein Harappa ki khudai ki."', 'Daya Ram Sahni 1921 Harappa', '', 5), 'legit personality passes');
+  assert(!validatePointFacts('Teacher says: "Avantiputra ek important personality thi."', 'Map 2600-1900', '', 2), 'credit-name personality rejected');
+  // Greeting later in point is not a re-greeting; at start still rejected
+  assert(validatePointFacts('Teacher says: "Ab hum Great Bath dekhenge, welcome wala point nahi hai ye, 1922 yaad rakhiye."', 'Great Bath 1922', '', 4), 'welcome mid-point passes');
+  assert(!validatePointFacts('Teacher says: "Welcome doston, ab Great Bath 1922 dekhenge."', 'Great Bath 1922', '', 4), 'welcome at start page>1 rejected');
+  // Rejection reasons are categories
+  assert(pointRejectionReason(bold, 'x', 'hinglish', '', 3) === 'language_hinglish', 'reason hinglish');
+  assert(pointRejectionReason('Teacher says: "Wikimedia Commons copyright hai."', 'x', 'hinglish', '', 2) === 'credit', 'reason credit');
+  assert(pointRejectionReason(mixed, 'Great Bath Mohenjodaro Lothal Harappa', 'hinglish', '', 3) === null, 'reason null valid');
+  console.log('PASS v2.29 loosened: mixed Hinglish + legit personality + mid welcome pass, full-English/credit/start-greeting rejected, reasons categorized');
+}
+console.log('LOOSE-HINGLISH PASS all');

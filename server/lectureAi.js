@@ -14,7 +14,7 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v9-credits-hinglish-greeting-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v10-loose-hinglish-reasons-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
 const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
@@ -104,14 +104,19 @@ export function stripSlideCredits(text) {
     .filter((seg) => seg && !CREDIT_RE.test(seg))
     .join('\n');
 }
-const PERSONALITY_CLAIM = /\b(personality|important person|vyaktitva|mahatvapurna vyakti|samasyao?n? ko samadhan|problems? ko solve)\b/i;
+const PERSONALITY_CLAIM = /\b(personality|important person|vyaktitva|mahatvapurna vyakti)\b/i;
+// v2.29: personality alone is NOT invented (discovery slides legitimately
+// call Daya Ram Sahni an important person). Only a personality claim tied
+// to a picture/credit context is the live page-2 error; credit names
+// themselves stay hard-rejected by CREDIT_RE.
+const CREDIT_CONTEXT = /(wikimedia|creative\s*commons|copyright|credit|photo|picture|image|tasveer|tasvir)/i;
 const GREETING_RE = /\b(namaste|welcome|good morning|good afternoon|swagat hai|aapka swagat)\b/i;
 
 const HINGLISH_MARKERS = /\b(namaste|chaliye|dhyaan|samjhiye|samjhaiye|boliye|kijiye|kahani|sawaal|jawab|aaj hum|yaad rakhiye|dekhiye|suniye|poochhiye)\b/i;
 /** English mode must contain no Hinglish greeting/template words and
  * no Devanagari script. A violating point is rejected so the batch
  * retries on the other provider / single slide. */
-const HINDI_WORDS = new Set('hai hain tha thi the ka ki ke ko mein me aaj hum ye yah is us par se aur doston students chaliye dekhiye samjhiye yaad rakhiye boliye kijiye kahani sawaal jawab dhyaan namaste chapter slide samay baat hota hoti karte karna gaya gayi raha rahi ab phir bhi nahi kya kaun kahan kaise kyun ek do sab har baad saath liye dwara'.split(' '));
+const HINDI_WORDS = new Set('hai hain tha thi the ka ki ke ko mein me aaj hum ye yah is us par se aur doston chaliye dekhiye samjhiye yaad rakhiye boliye kijiye kahani sawaal jawab dhyaan namaste chapter slide samay baat hota hoti karte karna gaya gayi raha rahi ab phir bhi nahi kya kaun kahan kaise kyun ek do sab har baad saath liye dwara jo jisme jahan jab tab agar lekin kyunki isliye matlab yani wala wali hoga hogi honge karenge padhenge samjhenge dekhenge seekhenge samajh andar baare purani purana naya bada badi chhota kuchh shaamil hissa hisse taraf pehle dusra teesra chautha dhyaan suniye poochhiye bataiye sochiye maan lijiye dhanyavaad swagat shuru khatm aage peeche upar neeche beech bina liye'.split(' '));
 export function validatePointLanguage(point, language) {
   if (language === 'english') {
     if (/[\u0900-\u097F]/.test(point)) return false;
@@ -119,16 +124,21 @@ export function validatePointLanguage(point, language) {
     return true;
   }
   // Hinglish selected but Teacher says came back full English
-  // (live page 3). Long dialogue must carry real Hindi: Devanagari
-  // or enough Roman-Hindi function words. Short points exempt.
-  const m = String(point).match(/Teacher says:?\s*"?([\s\S]*?)(?=\nStudents response:|\nImportant facts|\nTeacher asks:|$)/i);
-  const dialogue = (m ? m[1] : String(point)).trim();
+  // (live page 3). v2.29 loosened: v2.28 threshold (8 Hindi words AND
+  // 8% ratio, dialogue regex that missed **Teacher says:** / label
+  // variants so board-work English diluted the ratio) rejected most
+  // valid Hinglish points -> retry burst -> 429 -> aiCount 3/27.
+  // Now: robust label extraction, wider Hindi vocabulary, 5 words / 4%.
+  // A genuinely full-English dialogue still has ~0 Hindi function words.
+  const text = String(point).replace(/\*\*/g, '');
+  const m = text.match(/Teacher says[^:\n]*:\s*"?([\s\S]*?)(?=\nStudents response:|\nImportant facts|\nTeacher asks:|$)/i);
+  const dialogue = (m ? m[1] : text).trim();
   if (dialogue.length < 140) return true;
   const devanagari = (dialogue.match(/[\u0900-\u097F]/g) || []).length;
-  if (devanagari >= 20) return true;
+  if (devanagari >= 10) return true;
   const words = dialogue.toLowerCase().match(/[a-z]+/g) || [];
   const hindi = words.filter((w) => HINDI_WORDS.has(w)).length;
-  return hindi >= 8 && hindi / Math.max(words.length, 1) >= 0.08;
+  return hindi >= 5 && hindi / Math.max(words.length, 1) >= 0.04;
 }
 
 const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|science|mathematics|social science)\s+(class|chapter|lesson|subject)\b|\b(SSC|Railway|UPSC|CHSL|CGL|board exam|competitive exam)\b/i;
@@ -138,8 +148,15 @@ const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|s
  * every larger number must appear in the slide text or title. */
 export function validatePointFacts(point, slideText, title = '', page = 0) {
   if (CREDIT_RE.test(point)) return false;
-  if (PERSONALITY_CLAIM.test(point) && !PERSONALITY_CLAIM.test(slideText || '')) return false;
-  if (page > 1 && GREETING_RE.test(point)) return false;
+  if (PERSONALITY_CLAIM.test(point) && CREDIT_CONTEXT.test(point) && !PERSONALITY_CLAIM.test(slideText || '')) return false;
+  // Greeting repeat = greeting at the START of Teacher says on page >1.
+  // A stray 'welcome' later (transition/answer) is not a re-greeting;
+  // v2.28 rejected whole points for it anywhere in the text.
+  if (page > 1) {
+    const head = String(point).replace(/\*\*/g, '').match(/Teacher says[^:\n]*:\s*"?([\s\S]{0,200})/i);
+    const opening = (head ? head[1] : String(point)).trim();
+    if (/^(students|doston|bachcho|children|class)?[\s,!.\-]*(namaste|welcome|good morning|good afternoon|swagat hai|aapka swagat)\b/i.test(opening)) return false;
+  }
   const source = `${title} ${slideText || ''}`;
   const label = point.match(INVENTED_LABELS);
   if (label && !source.toLowerCase().includes(label[0].toLowerCase().replace(/\s+/g, ' '))) {
@@ -227,6 +244,17 @@ export function validatePointUnits(point, slideText) {
   return true;
 }
 
+/** Why a point was rejected, category only (no content) — logged so
+ * a validation regression is diagnosable from server logs instead of
+ * guessing (v2.28 aiCount 3/27 had no reason breakdown). */
+export function pointRejectionReason(point, slideText, language, title = '', page = 0) {
+  if (!validatePointLanguage(point, language)) return language === 'english' ? 'language_english' : 'language_hinglish';
+  if (CREDIT_RE.test(point)) return 'credit';
+  if (!validatePointFacts(point, slideText, title, page)) return 'facts';
+  if (!validatePointUnits(point, slideText)) return 'units';
+  return null;
+}
+
 async function callProvider(provider, batch, fetchFn, language, title, timeoutMs) {
   const slideText = batch
     .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 900)}`)
@@ -275,9 +303,9 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
     // Per-point validation: one bad point must not reject the whole
     // batch (live v2.24 Hinglish: strict validation discarded most
     // pages). Valid points are kept; invalid ones retry elsewhere.
-    return points.map((p, k) =>
-      validatePointLanguage(p, language) && validatePointFacts(p, batch[k]?.text, title, Number(batch[k]?.page) || 0) && validatePointUnits(p, batch[k]?.text)
-        ? p : null);
+    const reasons = points.map((p, k) =>
+      pointRejectionReason(p, batch[k]?.text, language, title, Number(batch[k]?.page) || 0));
+    return { pts: points.map((p, k) => (reasons[k] ? null : p)), reasons };
   } finally {
     clearTimeout(timeout);
   }
@@ -347,6 +375,20 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
     return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount: total, total, cached: true };
   }
 
+  // Global provider-call semaphore: invalid-point retries used to fan
+  // out unbounded (4 batches x 3 singles = 12 parallel calls), trip
+  // 429 on both providers, mark them exhausted and collapse aiCount.
+  let callSlots = Math.max(1, concurrency);
+  const callWaiters = [];
+  async function withCallSlot(fn) {
+    if (callSlots <= 0) await new Promise((r) => callWaiters.push(r));
+    else callSlots -= 1;
+    try { return await fn(); } finally {
+      const next = callWaiters.shift();
+      if (next) next(); else callSlots += 1;
+    }
+  }
+
   async function runBatch(items, rotationStart, emitFailure = true) {
     // items: [{slide,index,key}] — try providers in rotation order.
     const batch = items.map((it) => it.slide);
@@ -355,7 +397,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
     for (const provider of order) {
       if (exhausted.has(provider.name)) continue;
       try {
-        const pts = await callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS);
+        const { pts, reasons } = await withCallSlot(() => callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS));
         const valid = items.filter((it, k) => pts[k]);
         if (!valid.length) throw new LectureAiError('all_points_invalid', provider.name);
         if (!usedProviders.includes(provider.name)) usedProviders.push(provider.name);
@@ -368,7 +410,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         emit(updates);
         const invalid = items.filter((it, k) => !pts[k]);
         if (invalid.length) {
-          log.warn?.(`[lecture-ai] provider=${provider.name} category=point_invalid slides=${invalid.map((it) => it.slide?.page).join(',')}`);
+          log.warn?.(`[lecture-ai] provider=${provider.name} category=point_invalid slides=${invalid.map((it) => it.slide?.page).join(',')} reasons=${invalid.map((it) => reasons[items.indexOf(it)]).join(',')}`);
           // Retry only the invalid pages, single, rotated provider.
           await Promise.all(invalid.map((it, k) => runBatch([it], rotationStart + k + 2, emitFailure)));
         }

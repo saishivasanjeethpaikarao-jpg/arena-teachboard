@@ -320,7 +320,14 @@ export function salvageNumericFacts(s: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(/\b\d{3,4}\s*[-–—]\s*\d{2,4}\b/g)) found.push(clean(m[0]));
   for (const m of text.matchAll(/\b\d+\.\d+\b/g)) found.push(m[0]);
+  const endpoints = found.flatMap((f) => f.split(/[-–—]/).map((x) => x.trim()));
+  const oneDigitOff = (y: string) => endpoints.some((e) => e.length === y.length && [...e].filter((c, i) => c !== y[i]).length === 1);
   for (const m of text.matchAll(/\b(?:1[0-9]{3}|20[0-2][0-9])\b/g)) {
+    // Garble years are not facts: "(1980)" parenthesized fragment, or a
+    // standalone year one digit off a range endpoint (1980 vs the
+    // 2600-1900 endpoint 1900) with no range context of its own.
+    if (text[m.index - 1] === '(') continue;
+    if (oneDigitOff(m[0])) continue;
     if (!found.some((f) => f.includes(m[0]))) found.push(m[0]);
   }
   return [...new Set(found)];
@@ -903,13 +910,23 @@ export function analyzeSlide(linesRaw:string[],page:number){
     else heading=keyTerms(lines)[0]||`Slide ${page}`;
   }
   if(/2600\s*[-–—]\s*1900/.test(lines.join(' '))&&(/^(मानचित्र|map|Numbers?\b|Slide \d+)/i.test(heading)||heading.length<14)) heading='Paripakva Kaal (Mature Period) — 2600–1900 BCE';
+  // Bare/parenthesized year line ("(1980)") is extraction garble, never
+  // a fact — drop it so it cannot reach body/board/trap (live page 3).
+  if(lines.length>1) lines=lines.filter(l=>!/^\(?\d{3,4}\)?[.)]?$/.test(clean(l)));
+  { // Stored "Numbers: 2600-1900 • 1980" line: strip garble-year tokens.
+    const eps=lines.flatMap(l=>[...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap(m=>[m[1],m[2]]));
+    const garble=(y:string)=>eps.some(e=>e.length===y.length&&[...e].filter((c,i)=>c!==y[i]).length===1);
+    lines=lines.map(l=>/^Numbers:/.test(l)?l.replace(/\s*•\s*(\d{3,4})\b/g,(m,y)=>garble(y)?'':m):l);
+  }
   const facts=lines.filter(l=>clean(l)!==clean(heading)&&(l.length>=12||/[\u0900-\u097F]/.test(l)));
   const terms=keyTerms(lines.filter(l=>!/^Numbers:/.test(l)));
-  const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
+  const rangeEndpoints=lines.flatMap(l=>[...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap(m=>[m[1],m[2]]));
+  const isGarbleYear=(y:string)=>rangeEndpoints.some(e=>e.length===y.length&&[...e].filter((c,i)=>c!==y[i]).length===1);
+  const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).filter(d=>!/^\d{3,4}$/.test(d)||!isGarbleYear(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
   const superlative=facts.find(f=>/सबसे|प्रथम|पहला|विशालतम|एकमात्र/.test(f));
   const definition=facts.find(f=>/अर्थ|कहलात|मतलब/.test(f));
   const cause=facts.find(f=>/कारण|क्योंकि|इसलिए/.test(f));
-  return {lines,kind,heading,facts,terms,dates,superlative,definition,cause,nums:numbersIn(lines)};
+  return {lines,kind,heading,facts,terms,dates,superlative,definition,cause,nums:numbersIn(lines).filter(n=>!/^\d{3,4}$/.test(n)||!isGarbleYear(n))};
 }
 function hookFor(a:ReturnType<typeof analyzeSlide>):string{
   const t=a.terms.find(x=>x.length>3)||a.heading;

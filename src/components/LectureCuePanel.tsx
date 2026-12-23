@@ -25,7 +25,7 @@ import {
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 12;
+const PLAN_VERSION = 13;
 
 interface StoredCue {
   points: string[];

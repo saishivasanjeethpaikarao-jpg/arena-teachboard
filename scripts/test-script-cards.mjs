@@ -62,6 +62,14 @@ console.log('CARDS PASS all');
   assert(!/PART 2 — NUMBERS/i.test(all) && !/Avantiputra|Wikimedia|Creative Commons|copyright/i.test(all), 'no NUMBERS topic / credits');
   assert(script.points[1].includes('2600–1900 BCE'), 'page2 speaks mature period');
   assert(!script.points[2].includes('(1980)'), 'page3 title garble gone');
+  assert(!script.points[2].includes('1980'), 'page3 body/board garble year gone');
+  // Richer live-like page 3: stored Numbers line carrying 1980
+  const rich = buildClassroomScript([
+    { page: 1, lines: ['Indus Valley Civilisation', 'Samay: 3300-1300 BCE'] },
+    { page: 3, lines: ['(1980)', 'Numbers: 2600-1900 • 1980', 'परिपक्व काल 2600-1900 BCE', 'हड़प्पा — अन्नागार', 'मोहनजोदड़ो — महान स्नानागार'] },
+  ], 'hinglish', '01-indus.pdf');
+  assert(!rich.points[1].includes('1980'), `rich page3 1980 gone: ${rich.points[1]}`);
+  assert(rich.points[1].includes('2600'), 'rich page3 range kept');
   assert(!/Namaste|Welcome|Good morning/i.test(script.points.slice(1).join('\n')), 'no greeting repeat pages 2-3');
   console.log('PASS page2/3 script: mature-period topic, credits gone, (1980) gone, greeting page1 only');
 }
