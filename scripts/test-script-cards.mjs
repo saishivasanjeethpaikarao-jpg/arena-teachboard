@@ -74,3 +74,31 @@ console.log('CARDS PASS all');
   console.log('PASS page2/3 script: mature-period topic, credits gone, (1980) gone, greeting page1 only');
 }
 console.log('PAGE23 PASS all');
+
+// Slide 15 number context: symbols count != BCE, seals 2000+, prize 2025
+{
+  const { buildClassroomScript } = await import('/tmp/lecturePlan-test.mjs');
+  const slides = [
+    { page: 1, lines: ['Indus Valley Civilisation', 'Samay: 3300-1300 BCE', 'Kshetrafal: 12.5 lakh sq km'] },
+    { page: 15, lines: [
+      'लिपि और मुहरें',
+      'लिपि में लगभग 375-400 चिह्न (symbols) मिले हैं',
+      '2000+ मुहरें (seals) मिली हैं',
+      'लिपि पढ़ने पर 2025 में पुरस्कार (prize) घोषित हुआ',
+    ]},
+    { page: 15, lines: ['Numbers: 375-400 • 2000 • 2025', 'चिह्न 375-400 हैं, मुहरें 2000+ मिलीं, 2025 पुरस्कार'] },
+  ];
+  for (const s of [buildClassroomScript(slides.slice(0,2),'hinglish','01-indus.pdf'),
+                   buildClassroomScript([slides[0],slides[2]],'hinglish','01-indus.pdf')]) {
+    const p = s.points[1];
+    assert(p.includes('Symbols (चिह्न): 375–400'), `symbols count labelled: ${p}`);
+    assert(p.includes('Seals (मुहरें): 2000+'), 'seals 2000+ labelled');
+    assert(p.includes('Prize year (पुरस्कार): 2025'), 'prize 2025 context');
+    assert(!/375[–-]400 BCE|Samay Kaal|samay 375|Ye samay aapas/.test(p), 'no BCE/Samay Kaal for counts');
+    assert(!/• 375-400\n|• 2000\n|• 2025\n/.test(p), 'no bare board numbers');
+  }
+  const en = buildClassroomScript(slides.slice(0,2),'english','01-indus.pdf').points[1];
+  assert(en.includes('Remember the count') && en.includes('Prize year'), 'english count/prize connectors');
+  assert(buildClassroomScript(slides.slice(0,2),'hinglish','01-indus.pdf').points[0].includes('3300'), 'period range kept');
+  console.log('PASS slide15 number context: symbols/seals counts, prize year, no Samay Kaal/BCE');
+}

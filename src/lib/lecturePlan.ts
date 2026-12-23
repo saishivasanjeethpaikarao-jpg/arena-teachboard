@@ -661,6 +661,10 @@ const ENGLISH_TEMPLATE: [RegExp, string][] = [
 
 ENGLISH_TEMPLATE.push(
   [/Is slide par photo ya diagram hai[^.]*\./g, 'This slide has a photo or diagram. Look at it carefully first, then we will talk about it.'],
+  [/Ginti yaad rakhiye —/g, 'Remember the count —'],
+  [/Puraskar wala saal yaad rakhiye —/g, 'Remember the prize year —'],
+  [/Numbers ko sahi matlab ke saath yaad rakhiye:/g, 'Remember the numbers with their correct meaning:'],
+  [/• Samay:/g, '• Time period:'], [/— Samay:/g, '— Time period:'],
   [/Students response: \(students ek saath bolte hain\)/g, 'Students response: (students answer together)'],
   [/Students response: \(students pehle khud soch kar jawab bolte hain\)/g, 'Students response: (students think first, then answer)'],
   [/ki sabse important baat kya hai\?/g, '— what is its most important point?'],
@@ -859,14 +863,81 @@ const numbersIn = (lines: string[]) => {
    then builds hook/memory/trap/doubt from THAT content. Still only
    PPT facts, still not AI, never labelled AI. */
 type SlideKind = 'title'|'agenda'|'timeline'|'table'|'question'|'map'|'definition'|'cause'|'comparison'|'facts';
-const DATE_RE = /\b\d{3,4}\s*(?:[-–—]\s*\d{2,4})?\s*(?:ई\.पू\.|ईसा|BCE|BC|CE|ई\.)?/g;
+/* Number context (23 Dec 2026, slide 15): a number is a DATE only
+   with era/period context. 375-400 symbols is a count, 2000+ seals
+   is a count, 2025 prize is a prize year — never "Samay Kaal/BCE"
+   and never bare on the board. */
+const COUNT_LABELS: [RegExp,string][] = [
+  [/चिह्न|संकेत|symbols?|signs?/i,'Symbols (चिह्न)'],
+  [/मुहर|seals?/i,'Seals (मुहरें)'],
+  [/स्थल|sites?/i,'Sites (स्थल)'],
+  [/नगर|शहर|cities|towns?/i,'Cities (नगर)'],
+  [/वस्तु|objects?|artefacts?|artifacts?/i,'Objects (वस्तुएँ)'],
+  [/लोग|जनसंख्या|population|people/i,'Population (जनसंख्या)'],
+];
+const PRIZE_RE=/पुरस्कार|इनाम|prize|award/i;
+const ERA_RE=/ई\.पू\.|ईसा\s*पूर्व|BCE|\bBC\b/i;
+const PERIOD_WORD_RE=/काल|period|समय|युग|samay/i;
+function rangeIsPeriod(line:string,a:number,b:number):boolean{
+  if(COUNT_LABELS.some(([re])=>re.test(line))&&!ERA_RE.test(line)) return false;
+  if(ERA_RE.test(line)||PERIOD_WORD_RE.test(line)) return true;
+  return a>b&&b>=300; // BCE ranges count down: 3300-1300, 2600-1900
+}
+function countLabel(line:string):string|null{
+  for(const [re,label] of COUNT_LABELS) if(re.test(line)) return label;
+  return null;
+}
+/** Context-labelled numbers for board/speech: "Symbols (चिह्न):
+    375–400", "Seals (मुहरें): 2000+", "Prize year (पुरस्कार): 2025",
+    "Samay: 3300–1300 BCE". Bare numbers never reach the board. */
+function nearestLabel(line:string,index:number):string|null{
+  let best:string|null=null,bestDist=Infinity;
+  const consider=(re:RegExp,label:string)=>{
+    for(const m of line.matchAll(new RegExp(re.source,'gi'))){
+      const d=Math.abs((m.index??0)-index);
+      if(d<bestDist){bestDist=d;best=label;}
+    }
+  };
+  for(const [re,label] of COUNT_LABELS) consider(re,label);
+  consider(PRIZE_RE,'Prize year (पुरस्कार)');
+  return best;
+}
+function numberFactsOf(lines:string[]):string[]{
+  const out:string[]=[];
+  for(const line of lines){
+    if(/^Numbers:/.test(line)) continue;
+    const covered=new Set<string>();
+    for(const m of line.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)){
+      covered.add(m[1]); covered.add(m[2]);
+      if(rangeIsPeriod(line,Number(m[1]),Number(m[2])))
+        out.push(`Samay: ${m[1]}–${m[2]}${ERA_RE.test(line)||Number(m[1])>Number(m[2])?' BCE':''}`);
+      else { const label=nearestLabel(line,m.index??0);
+        if(label&&!label.startsWith('Prize')) out.push(`${label}: ${m[1]}–${m[2]}`); }
+    }
+    for(const m of line.matchAll(/(?<![\d,])(\d[\d,]*)(\+)?(?![\d,])/g)){
+      const n=m[1].replace(/,/g,'');
+      if(covered.has(n)||n.length<3) continue;
+      const label=nearestLabel(line,m.index??0);
+      if(label?.startsWith('Prize')&&/^(19|20)\d{2}$/.test(n)) out.push(`Prize year (पुरस्कार): ${n}`);
+      else if(label&&!label.startsWith('Prize')&&(m[2]||Number(n)>=100)) out.push(`${label}: ${n}${m[2]||''}`);
+      else if(ERA_RE.test(line)) out.push(`Samay: ${n} BCE`);
+    }
+  }
+  return [...new Set(out)].slice(0,6);
+}
+function periodRanges(lines:string[]):string[]{
+  const out:string[]=[];
+  for(const line of lines) for(const m of line.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g))
+    if(rangeIsPeriod(line,Number(m[1]),Number(m[2]))) out.push(`${m[1]}–${m[2]}`);
+  return [...new Set(out)];
+}
 const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|Creative Commons|CC BY|copyright|image credit|photo credit|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC|Railway|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
 function keyTerms(lines:string[]):string[]{
   const terms:string[]=[];
   for(const l of lines){
     for(const q of l.match(/['‘]([^'’]{2,40})['’]/g)||[]) terms.push(q.replace(/['‘’]/g,''));
     const head=l.split(/[—:：•|]/)[0].trim();
-    if(head && head.length>=3 && head.length<=42 && !/^\d+$/.test(head)) terms.push(head.replace(/^[▸\-*]\s*/,''));
+    if(head && head.length>=3 && head.length<=42 && !/\d/.test(head)) terms.push(head.replace(/^[▸\-*]\s*/,''));
     for(const c of l.match(/\b[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}\b/g)||[]) if(!/^(HISTORY|UNIT|SSC|Railway|GK|GS|VVI|PYQ|UPSC|CAPF|CDS|Concept|Answer|Option)$/.test(c)) terms.push(c);
   }
   return [...new Set(terms.map(clean).filter(t=>t.length>=3&&!/^(प्राचीन इतिहास|HISTORY|UNIT \d+|पेज|अध्याय|Numbers?\b)/i.test(t)&&!/^\(?\d{3,4}\)?$/.test(t)&&!CREDIT_RE.test(t)))].slice(0,8);
@@ -876,8 +947,7 @@ function classify(lines:string[],page:number):SlideKind{
   if(parseQuestionSlide(lines)) return 'question';
   if(/क्या-क्या मिलेगा|इस अध्याय में|agenda|contents/i.test(j)) return 'agenda';
   if(page===1) return 'title';
-  const dates=j.match(/\d{3,4}\s*[-–—]\s*\d{2,4}/g)||[];
-  if(dates.length>=2||/कालक्रम|timeline/i.test(j)) return 'timeline';
+  if(periodRanges(lines).length>=2||/कालक्रम|timeline/i.test(j)) return 'timeline';
   if(/मानचित्र|map|विस्तार/i.test(j)&&lines.length<=8) return 'map';
   if(/कारण|क्योंकि|इसलिए|परिणाम|पतन के कारण/i.test(j)) return 'cause';
   if(/सबसे|प्रथम|पहला|विशालतम|बड़ा|छोटा|अपेक्षा/i.test(j)&&lines.length>6) return 'comparison';
@@ -886,8 +956,12 @@ function classify(lines:string[],page:number):SlideKind{
   return 'facts';
 }
 function factConnector(fact:string,i:number):string{
+  if(/^Numbers\b/.test(fact)) return CONNECTORS[i%CONNECTORS.length];
   if(/कारण|क्योंकि|इसलिए|जिससे|परिणाम/.test(fact)) return 'Yahi wajah samjhiye —';
-  if(/\d{3,4}\s*[-–—]\s*\d{2,4}|\b(1[5-9]|20)\d{2}\b/.test(fact)) return 'Samay par dhyaan dijiye —';
+  if(PRIZE_RE.test(fact)&&/\b(19|20)\d{2}\b/.test(fact)) return 'Puraskar wala saal yaad rakhiye —';
+  if(countLabel(fact)&&/\d/.test(fact)&&!ERA_RE.test(fact)) return 'Ginti yaad rakhiye —';
+  { const r=fact.match(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/);
+    if((r&&rangeIsPeriod(fact,Number(r[1]),Number(r[2])))||ERA_RE.test(fact)) return 'Samay par dhyaan dijiye —'; }
   if(/सबसे|प्रथम|पहला|विशाल|एकमात्र|अद्वितीय/.test(fact)) return 'Sabse khaas baat ye hai —';
   if(/अर्थ|कहलात|मतलब|नाम/.test(fact)) return 'Naam ka matlab samjhiye —';
   if(/नहीं|अभाव|रहित|बिना/.test(fact)) return 'Ye negative point exam mein aata hai —';
@@ -910,12 +984,13 @@ export function analyzeSlide(linesRaw:string[],page:number){
   let heading=(headingCandidates[0]||lines.find(l=>l.length>=8&&!isGarbleTitle(l))||'').trim();
   if(!heading||isGarbleTitle(heading)){
     const joined=lines.join(' ');
-    const range=(joined.match(/\b(\d{3,4})\s*[-–—]\s*(\d{2,4})\b/)||[])[0];
+    const rm=joined.match(/\b(\d{3,4})\s*[-–—]\s*(\d{2,4})\b/);
+    const range=rm&&rangeIsPeriod(joined,Number(rm[1]),Number(rm[2]))?rm[0]:null;
     if(range&&/2600\s*[-–—]\s*1900/.test(range)) heading='Paripakva Kaal (Mature Period) — 2600–1900 BCE';
     else if(range&&/परिपक्व|mature/i.test(joined)) heading=`Paripakva Kaal (Mature Period) — ${range.replace(/\s+/g,'')} BCE`;
     else if(range&&/मानचित्र|map|विस्तार/i.test(joined)) heading=`Map — ${range.replace(/\s+/g,'')} BCE`;
     else if(range) heading=`Samay Kaal — ${range.replace(/\s+/g,'')} BCE`;
-    else heading=keyTerms(lines)[0]||`Slide ${page}`;
+    else heading=numberFactsOf(lines)[0]||keyTerms(lines)[0]||`Slide ${page}`;
   }
   if(/2600\s*[-–—]\s*1900/.test(lines.join(' '))&&(/^(मानचित्र|map|Numbers?\b|Slide \d+)/i.test(heading)||heading.length<14)) heading='Paripakva Kaal (Mature Period) — 2600–1900 BCE';
   // Bare/parenthesized year line ("(1980)") is extraction garble, never
@@ -935,11 +1010,16 @@ export function analyzeSlide(linesRaw:string[],page:number){
   const terms=keyTerms(lines.filter(l=>!/^Numbers:/.test(l)));
   const rangeEndpoints=lines.flatMap(l=>[...l.matchAll(/(\d{3,4})\s*[-–—]\s*(\d{2,4})/g)].flatMap(m=>[m[1],m[2]]));
   const isGarbleYear=(y:string)=>rangeEndpoints.some(e=>e.length===y.length&&[...e].filter((c,i)=>c!==y[i]).length===1);
-  const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).filter(d=>!/^\d{3,4}$/.test(d)||!isGarbleYear(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
+  const numberFacts=numberFactsOf(lines);
+  const coveredNums=new Set(numberFacts.flatMap(f=>f.match(/\d[\d,]*/g)||[]));
+  const dates=[...new Set([
+    ...periodRanges(lines).map(r=>`${r} BCE`),
+    ...lines.filter(l=>ERA_RE.test(l)&&!countLabel(l)).flatMap(l=>l.match(/\b\d{3,4}\b/g)||[]).map(y=>`${y} BCE`),
+  ])].filter(d=>{const y=d.match(/^\d{3,4}$/);return !y||!isGarbleYear(y[0]);}).slice(0,6);
   const superlative=facts.find(f=>/सबसे|प्रथम|पहला|विशालतम|एकमात्र/.test(f));
   const definition=facts.find(f=>/अर्थ|कहलात|मतलब/.test(f));
   const cause=facts.find(f=>/कारण|क्योंकि|इसलिए/.test(f));
-  return {lines,kind,heading,facts,terms,dates,superlative,definition,cause,nums:numbersIn(lines).filter(n=>!/^\d{3,4}$/.test(n)||!isGarbleYear(n))};
+  return {lines,kind,heading,facts,terms,dates,numberFacts,superlative,definition,cause,nums:numbersIn(lines).filter(n=>(!/^\d{3,4}$/.test(n)||!isGarbleYear(n))&&!coveredNums.has(n)&&!/^\d{3,4}[-–—]\d{2,4}$/.test(n)&&!dates.some(d=>d.includes(n)))};
 }
 function hookFor(a:ReturnType<typeof analyzeSlide>):string{
   const t=a.terms.find(x=>x.length>3)||a.heading;
@@ -957,6 +1037,7 @@ function trapFor(a:ReturnType<typeof analyzeSlide>):string{
   if(a.dates.length>=2) return `⚠️ Exam trap: Ye samay aapas mein confuse hote hain — **${a.dates.slice(0,4).join('  |  ')}**. Har date ko uske kaal ke saath jod kar boliye, alag-alag mat ratiye.`;
   const similar=a.terms.filter((t,i)=>a.terms.some((u,j)=>j!==i&&t.slice(-3)===u.slice(-3)&&t!==u));
   if(similar.length>=2) return `⚠️ Exam trap: Milte-julte naam confuse karte hain — **${similar.slice(0,3).join(', ')}**. Har naam ke saath uski ek khaas pehchan jod dijiye.`;
+  if(a.numberFacts.length>=2) return `⚠️ Exam trap: Numbers dhyaan se — **${a.numberFacts.slice(0,4).join('  |  ')}**. Kaun sa number kis cheez ka hai, ye alag-alag boliye.`;
   if(a.nums.length>=2) return `⚠️ Exam trap: Numbers dhyaan se — **${a.nums.slice(0,5).join(', ')}**. Kaun sa number kis cheez ka hai, ye alag-alag boliye.`;
   const neg=a.facts.find(f=>/नहीं|अभाव|रहित/.test(f));
   if(neg) return `⚠️ Exam trap: Negative point yaad rakhiye — ${asSentence(neg)} Exam mein yahi ulta karke poochha jata hai.`;
@@ -1089,8 +1170,9 @@ function classroomSegment(slides: SlideText[], i: number, chapter = ''): string 
   ).map((f) => {
     const range = f.match(/^Numbers:\s*(\d{3,4})\s*[-–—]\s*(\d{2,4})/);
     if (range && range[1] === '2600' && range[2] === '1900') return 'Map mein paripakva kaal 2600–1900 BCE dikhaya gaya hai, yehi is page ka samay hai';
-    if (range) return `Samay yaad rakhiye: ${range[1]}–${range[2]} BCE`;
-    return f.replace(/^Numbers:\s*/, 'Samay aur numbers yaad rakhiye: ');
+    if (range && rangeIsPeriod(a.lines.join(' '), Number(range[1]), Number(range[2]))) return `Samay yaad rakhiye: ${range[1]}–${range[2]} BCE`;
+    if (/^Numbers:/.test(f) && a.numberFacts.length) return `Numbers ko sahi matlab ke saath yaad rakhiye: ${a.numberFacts.join(', ')}`;
+    return f.replace(/^Numbers:\s*/, 'Numbers yaad rakhiye: ');
   });
   if (speakFacts.length === 0 && a.lines.length === 0) {
     dialogue.push('Is slide par photo ya diagram hai. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge.');
@@ -1100,11 +1182,13 @@ function classroomSegment(slides: SlideText[], i: number, chapter = ''): string 
       dialogue.push(ci === 0 ? `${factConnector(fact, fi)} ${asSentence(clause)}` : asSentence(clause));
     });
   });
-  const board = [...new Set([a.heading, ...a.terms.slice(0, 4), ...a.dates.slice(0, 3), ...a.nums.slice(0, 4), ...(a.facts.length ? [] : speakFacts.slice(0, 3))])].filter((b) => b && !/^Numbers\b/.test(b) && !/^Samay aur numbers/.test(b) && !/^Slide \d+$/.test(b));
+  const board = [...new Set([a.heading, ...a.terms.slice(0, 4), ...a.numberFacts.slice(0, 4), ...a.dates.filter(d=>!a.numberFacts.some(f=>f.includes(d.replace(' BCE','')))).slice(0, 3), ...a.nums.slice(0, 4), ...(a.facts.length ? [] : speakFacts.slice(0, 3))])].filter((b) => b && !/^Numbers\b/.test(b) && !/^Samay aur numbers/.test(b) && !/^Slide \d+$/.test(b));
   const askTerm = a.terms[0] || a.heading;
   const expected = a.dates[0]
     ? `${askTerm} — samay ${a.dates[0]}`
-    : (a.facts[0] ? asSentence(a.facts[0]) : askTerm);
+    : a.numberFacts[0]
+      ? `${askTerm} — ${a.numberFacts[0]}`
+      : (a.facts[0] ? asSentence(a.facts[0]) : askTerm);
   const chain = [...a.terms.slice(0, 3), ...a.dates.slice(0, 2)].filter(Boolean);
   const out: string[] = [
     `Teacher says: "${dialogue.join(' ')}"`,
@@ -1155,7 +1239,7 @@ function rapidFireAndClosing(slides: SlideText[], language: LectureLanguage): st
       if (count >= 3) break;
       const a = analyzeSlide(slide.lines, slide.page);
       if (a.kind === 'question' || a.kind === 'title' || a.kind === 'agenda') continue;
-      const fact = a.facts.find((f) => f.length >= 20 && !seen.has(f));
+      const fact = a.facts.find((f) => f.length >= 20 && !/^Numbers:/.test(f) && !seen.has(f));
       if (!fact) continue;
       seen.add(fact);
       lines.push(`Teacher asks: "${a.heading} — ek line mein kya yaad rakhna hai?"`);
