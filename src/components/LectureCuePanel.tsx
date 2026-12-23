@@ -14,7 +14,8 @@ import {
   buildClassroomScript,
   assembleClassroomParts,
   estimateSpeakingSeconds,
-  requestAiLecturePlanStreaming,
+  requestAiSlide,
+  lectureChapterTitle,
   extractSlideTexts,
   LECTURE_PLAN_MAX_SLIDES,
   parsePlanText,
@@ -22,6 +23,7 @@ import {
   sanitizeCueText,
   type LectureLanguage,
 } from '../lib/lecturePlan';
+import { runLectureAiEngine } from '../lib/lectureAiEngine';
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
@@ -145,6 +147,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   const generatingForRef = useRef<string>('');
   const stateRef = useRef(state);
   stateRef.current = state;
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
 
   const { points, open, source, followSlide } = state;
   const language: LectureLanguage = state.language === 'english' ? 'english' : 'hinglish';
@@ -250,46 +254,43 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           fileKey,
           clearedForFileKey: undefined,
         }));
-        let ai: Awaited<ReturnType<typeof requestAiLecturePlanStreaming>> = null;
+        // Per-slide background engine (Shiv): not whole PPT at once.
+        // Current slide first, next slides prefetched one by one in
+        // background, landed pages cached in aiPoints. Panel already
+        // instant with Smart; AI swaps in per slide as it lands.
         const progressAi = new Map<number, string>(progressAiSeed);
-        try {
-          ai = await requestAiLecturePlanStreaming(slides, language, {
-            fileName,
-            existingPoints: slides.map((_, i) => progressAiSeed.get(i) || null),
-            onProgress: (done, total, updates) => {
-              if (cancelled || generatingForRef.current !== genKey) return;
-              setAiProgress((prev) => ({ done: Math.max(prev?.done || 0, done, progressAi.size), total }));
-              for (const u of updates) if (u.point && u.index >= 0 && u.index < smartScript.segments.length) { smartScript.segments[u.index] = u.point; progressAi.set(u.index, u.point); }
-              const merged = assembleClassroomParts(smartScript.segments, slides, language, fileName).points;
-              setState((st) => {
-                if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
-                return { ...st, points: merged, source: progressAi.size >= slides.length ? 'ai' : progressAi.size ? 'mixed' : st.source, aiCount: progressAi.size, aiPoints: slides.map((_, i) => progressAi.get(i) || null) };
-              });
-            },
-          });
-        } catch { ai = null; }
+        const title = lectureChapterTitle(slides, fileName);
+        const engine = await runLectureAiEngine({
+          total: slides.length,
+          existingPoints: slides.map((_, i) => progressAiSeed.get(i) || null),
+          getCurrentIndex: () => Math.min(Math.max(currentPageRef.current - 1, 0), slides.length - 1),
+          fetchSlide: (i) => requestAiSlide(slides[i], language, { fileName, title }),
+          isCancelled: () => cancelled || generatingForRef.current !== genKey,
+          concurrency: 2,
+          onPoint: (i, point, done, total) => {
+            if (cancelled || generatingForRef.current !== genKey) return;
+            smartScript.segments[i] = point;
+            progressAi.set(i, point);
+            setAiProgress({ done, total });
+            const merged = assembleClassroomParts(smartScript.segments, slides, language, fileName).points;
+            setState((st) => {
+              if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
+              return { ...st, points: merged, source: done >= total ? 'ai' : 'mixed', aiCount: done, aiPoints: slides.map((_, k) => progressAi.get(k) || null) };
+            });
+          },
+        });
         if (cancelled || generatingForRef.current !== genKey) return;
         setAiProgress(null);
-        // Partial AI from progress is kept even if the stream ended
-        // without a final event — never discard landed AI pages.
-        if ((!ai || !ai.aiCount) && progressAi.size) {
-          ai = { points: slides.map((_, i) => progressAi.get(i) || null), aiCount: progressAi.size };
-        }
-        if (ai && ai.aiCount > 0) {
-          setState((st) => {
-            const segs = smartScript.segments.map((sp, i) => ai!.points[i] || sp);
-            const pts = assembleClassroomParts(segs, slides, language, fileName).points;
-            return {
-              ...st,
-              points: pts,
-              source: ai!.aiCount >= slides.length ? 'ai' : 'mixed',
-              aiCount: ai!.aiCount,
-              aiPoints: ai!.points,
-              planVersion: PLAN_VERSION,
-              planLanguage: language,
-              fileKey,
-            };
-          });
+        if (engine.aiCount > 0) {
+          setState((st) => ({
+            ...st,
+            source: engine.aiCount >= slides.length ? 'ai' : 'mixed',
+            aiCount: engine.aiCount,
+            aiPoints: engine.points,
+            planVersion: PLAN_VERSION,
+            planLanguage: language,
+            fileKey,
+          }));
         }
       } catch {
         if (!cancelled) {

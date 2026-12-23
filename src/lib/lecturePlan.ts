@@ -1288,3 +1288,36 @@ export function buildClassroomScript(
   const segments = slides.map((_, i) => classroomSegment(slides, i, chapter));
   return assembleClassroomParts(segments, slides, language, fileName);
 }
+
+/** ONE slide's AI point for the background engine (current slide
+ * first, next slides prefetched one by one). Server per-slide cache
+ * makes repeats instant. Null = AI unavailable/failed, keep Smart. */
+export async function requestAiSlide(
+  slide: SlideText,
+  language: LectureLanguage = 'hinglish',
+  opts: { fileName?: string | null; title?: string } = {},
+): Promise<string | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 30000);
+  try {
+    const res = await fetch('/api/lecture-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slides: [{ page: slide.page, text: readableLines(slide.lines).join('\n').slice(0, 900) }],
+        language,
+        title: opts.title || '',
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { points?: unknown };
+    if (!Array.isArray(data.points) || typeof data.points[0] !== 'string') return null;
+    return data.points[0].split('\n').map(sanitizeCueText).filter(Boolean).join('\n').slice(0, 2500) || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+export { chapterTitle as lectureChapterTitle };

@@ -29,6 +29,22 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const roomStateRef = useRef<RoomState | null>(null);
   useEffect(() => { roomStateRef.current = roomState; }, [roomState]);
   const undoneIdsRef = useRef<Set<string>>(new Set());
+  // Local stroke ledger (phone Undo fix, v2.34): strokes drawn on THIS
+  // device, independent of roomState. Any later sync (HTTP hydrate,
+  // room-state, strokes-replaced) that lands before the server stored
+  // our stroke-end used to wipe it from roomState and Undo stayed
+  // disabled after drawing on the phone. The ledger keeps Undo
+  // enabled and undoStroke can target the stroke from here directly.
+  const localStrokesRef = useRef<Map<string, { page: number; stroke: Stroke; at: number }>>(new Map());
+  const [localUndoPage, setLocalUndoPage] = useState(0);
+  const refreshLocalUndoPage = useCallback(() => {
+    let bestPage = 0; let bestAt = -1;
+    for (const entry of localStrokesRef.current.values()) {
+      if (undoneIdsRef.current.has(entry.stroke.id)) continue;
+      if (entry.at >= bestAt) { bestAt = entry.at; bestPage = entry.page; }
+    }
+    setLocalUndoPage(bestPage);
+  }, []);
   const [remoteActiveStrokes, setRemoteActiveStrokes] = useState<
     Record<string, { page: number; stroke: Stroke }>
   >({});
@@ -109,7 +125,18 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         }
         const data: RoomState = await res.json();
         if (!cancelled && !socketStateSeen) {
-          setRoomState(data);
+          // Merge, never overwrite: HTTP hydrate landing after a local
+          // draw wiped the optimistic stroke and disabled phone Undo.
+          setRoomState((prev) => {
+            if (!prev) return data;
+            const merged: RoomState['strokesByPage'] = { ...data.strokesByPage };
+            for (const [key, list] of Object.entries(prev.strokesByPage || {})) {
+              const serverList = merged[key] || [];
+              const extra = list.filter((st) => !undoneIdsRef.current.has(st.id) && !serverList.some((x) => x.id === st.id));
+              if (extra.length) merged[key] = [...serverList, ...extra];
+            }
+            return { ...data, strokesByPage: merged };
+          });
           if (data.viewport) {
             viewportRef.current = clampViewport(data.viewport);
             setViewport(viewportRef.current);
@@ -341,11 +368,19 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         });
         setRoomState((prev) => {
           if (!prev) return prev;
+          // Keep this device's just-drawn stroke if the server list
+          // predates it (undo/clear of an older stroke landing first
+          // wiped it and disabled phone Undo). Undone ids excluded.
+          const localExtra = [...localStrokesRef.current.values()]
+            .filter((e) => e.page === page && Date.now() - e.at < 15000
+              && !undoneIdsRef.current.has(e.stroke.id)
+              && !strokes.some((st) => st.id === e.stroke.id))
+            .map((e) => e.stroke);
           return {
             ...prev,
             strokesByPage: {
               ...prev.strokesByPage,
-              [String(page)]: strokes,
+              [String(page)]: localExtra.length ? [...strokes, ...localExtra] : strokes,
             },
             redoCountByPage: {
               ...(prev.redoCountByPage || {}),
@@ -415,6 +450,8 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const emitStrokeEnd = useCallback(
     (page: number, stroke: Stroke) => {
       undoneIdsRef.current.delete(stroke.id);
+      localStrokesRef.current.set(stroke.id, { page, stroke, at: Date.now() });
+      refreshLocalUndoPage();
       if (roomStateRef.current) {
         const key = String(page);
         const existing = roomStateRef.current.strokesByPage[key] || [];
@@ -442,7 +479,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
       });
       socketRef.current?.emit('stroke-end', { code: roomCode, page, stroke });
     },
-    [roomCode]
+    [roomCode, refreshLocalUndoPage]
   );
 
   const emitStrokeCancel = useCallback(
@@ -469,8 +506,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     (page: number) => {
       const key = String(page);
       const list = roomStateRef.current?.strokesByPage[key] || [];
-      if (!list.length) return; // nothing to undo: do not consume/emit
-      const removedId = list[list.length - 1].id;
+      // Fallback: roomState may have been wiped by a sync landing
+      // before the server stored our stroke — target the ledger.
+      const localLatest = [...localStrokesRef.current.values()]
+        .filter((e) => e.page === page && !undoneIdsRef.current.has(e.stroke.id))
+        .sort((a, b) => b.at - a.at)[0];
+      if (!list.length && !localLatest) return; // nothing to undo
+      const removedId = list.length ? list[list.length - 1].id : localLatest.stroke.id;
+      localStrokesRef.current.delete(removedId);
+      refreshLocalUndoPage();
       undoneIdsRef.current.add(removedId);
       if (roomStateRef.current) {
         roomStateRef.current = { ...roomStateRef.current,
@@ -486,7 +530,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
       });
       socketRef.current?.emit('undo-stroke', { code: roomCode, page, strokeId: removedId });
     },
-    [roomCode]
+    [roomCode, refreshLocalUndoPage]
   );
 
   const redoStroke = useCallback(
@@ -498,9 +542,13 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const clearPage = useCallback(
     (page: number) => {
+      for (const [id, e] of localStrokesRef.current) {
+        if (e.page === page) localStrokesRef.current.delete(id);
+      }
+      refreshLocalUndoPage();
       socketRef.current?.emit('clear-page', { code: roomCode, page });
     },
-    [roomCode]
+    [roomCode, refreshLocalUndoPage]
   );
 
   const emitTogglePresent = useCallback(
@@ -613,6 +661,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     emitLaserMove,
     emitLaserEnd,
     undoStroke,
+    localUndoPage,
     redoStroke,
     clearPage,
     emitTogglePresent,

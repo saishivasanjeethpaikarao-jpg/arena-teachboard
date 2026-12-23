@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.33.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.34.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -346,7 +346,7 @@ app.get('/api/health', (_req, res) => {
 // key to the browser.
 const lecturePlanLimiter = createRateLimiter({
   windowMs: 60 * 1000,
-  maxRequests: 10,
+  maxRequests: 180,
   keyPrefix: 'lecture-plan',
   message: 'Lecture plan is being generated too often. Please wait a minute.',
   // Per signed-in user (attachUser runs before this route), IP fallback.
@@ -372,7 +372,7 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
       const result = await generateAiLecturePlan({ slides, language, title });
       if (!result) return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
       if (!result.aiCount) return res.status(502).json({ error: 'AI lecture plan could not be generated' });
-      return res.json({ points: result.points, source: 'ai', provider: result.provider, aiCount: result.aiCount, total: result.total });
+      return res.json({ points: result.points, source: 'ai', provider: result.provider, aiCount: result.aiCount, total: result.total, stats: result.stats });
     } catch {
       return res.status(502).json({ error: 'AI lecture plan could not be generated' });
     }
@@ -385,7 +385,7 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
       onProgress: ({ done, total, updates }) => send({ type: 'progress', done, total, updates }),
     });
     if (!result || !result.aiCount) send({ type: 'error', error: 'AI lecture plan could not be generated' });
-    else send({ type: 'final', points: result.points, provider: result.provider, aiCount: result.aiCount, total: result.total });
+    else send({ type: 'final', points: result.points, provider: result.provider, aiCount: result.aiCount, total: result.total, stats: result.stats });
   } catch {
     send({ type: 'error', error: 'AI lecture plan could not be generated' });
   }

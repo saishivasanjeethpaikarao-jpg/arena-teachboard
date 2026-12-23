@@ -103,6 +103,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     emitLaserMove,
     emitLaserEnd,
     undoStroke,
+    localUndoPage,
     redoStroke,
     clearPage,
     emitTogglePresent,
@@ -254,6 +255,9 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
     }
     return bestPage;
   })();
+  // Phone Undo must enable the moment a stroke is drawn here, even if
+  // a state sync has not caught up (v2.34 local ledger).
+  const effectiveUndoPage = undoPage || localUndoPage;
   const redoCount = roomState?.redoCountByPage?.[String(currentPage)] || 0;
   const canvasSettings = roomState?.canvasSettings || {
     pattern: 'grid' as const,
@@ -854,9 +858,9 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
             <button
               onClick={() => {
                 hapticTap();
-                if (undoPage) undoStroke(undoPage);
+                if (effectiveUndoPage) undoStroke(effectiveUndoPage);
               }}
-              disabled={undoPage === 0}
+              disabled={effectiveUndoPage === 0}
               aria-label="Undo last stroke"
               title="Undo"
               className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
