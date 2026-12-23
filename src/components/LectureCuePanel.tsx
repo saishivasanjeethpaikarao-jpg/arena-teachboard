@@ -24,7 +24,7 @@ import {
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 8;
+const PLAN_VERSION = 9;
 
 interface StoredCue {
   points: string[];
@@ -223,23 +223,29 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           clearedForFileKey: undefined,
         }));
         let ai: Awaited<ReturnType<typeof requestAiLecturePlanStreaming>> = null;
+        const progressAi = new Map<number, string>();
         try {
           ai = await requestAiLecturePlanStreaming(slides, language, {
             fileName,
             onProgress: (done, total, updates) => {
               if (cancelled || generatingForRef.current !== genKey) return;
               setAiProgress({ done, total });
-              for (const u of updates) if (u.point && u.index >= 0 && u.index < smartScript.segments.length) smartScript.segments[u.index] = u.point;
+              for (const u of updates) if (u.point && u.index >= 0 && u.index < smartScript.segments.length) { smartScript.segments[u.index] = u.point; progressAi.set(u.index, u.point); }
               const merged = assembleClassroomParts(smartScript.segments, slides, language, fileName).points;
               setState((st) => {
                 if (st.fileKey !== fileKey || st.planLanguage !== language) return st;
-                return { ...st, points: merged };
+                return { ...st, points: merged, source: progressAi.size >= slides.length ? 'ai' : progressAi.size ? 'mixed' : st.source, aiCount: progressAi.size };
               });
             },
           });
         } catch { ai = null; }
         if (cancelled || generatingForRef.current !== genKey) return;
         setAiProgress(null);
+        // Partial AI from progress is kept even if the stream ended
+        // without a final event — never discard landed AI pages.
+        if ((!ai || !ai.aiCount) && progressAi.size) {
+          ai = { points: slides.map((_, i) => progressAi.get(i) || null), aiCount: progressAi.size };
+        }
         if (ai && ai.aiCount > 0) {
           setState((st) => {
             const segs = smartScript.segments.map((sp, i) => ai!.points[i] || sp);

@@ -735,7 +735,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
               tool === 'pan' || (!interactive && allowPanOnDrag)
                 ? 'touch-draw-surface cursor-grab active:cursor-grabbing'
                 : interactive
-                  ? 'touch-draw-surface cursor-crosshair'
+                  ? 'touch-draw-surface cursor-default'
                   : 'pointer-events-none'
             }`}
           />

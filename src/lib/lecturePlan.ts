@@ -440,28 +440,46 @@ export async function requestAiLecturePlanStreaming(
     const decoder = new TextDecoder();
     let buffer = '';
     let final: AiPlanResult | null = null;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let msg: any;
-        try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.type === 'progress' && Array.isArray(msg.updates)) {
-          opts.onProgress?.(Number(msg.done) || 0, Number(msg.total) || slides.length,
-            msg.updates.map((u: any) => ({ index: Number(u.index), point: sanitize(u.point) })));
-        } else if (msg.type === 'final' && Array.isArray(msg.points)) {
-          const points = msg.points.map(sanitize);
-          final = { points, aiCount: points.filter(Boolean).length };
-        } else if (msg.type === 'error') {
-          return final && final.aiCount ? final : null;
-        }
+    // Partial AI is NEVER discarded: every progress point is kept, so
+    // a stream error/timeout/end without a final event still returns
+    // the AI pages that already landed (live v2.24: 14/27 progress
+    // then Smart label with no aiCount).
+    const partial: (string | null)[] = new Array(slides.length).fill(null);
+    const handleLine = (line: string): boolean => {
+      if (!line.trim()) return false;
+      let msg: any;
+      try { msg = JSON.parse(line); } catch { return false; }
+      if (msg.type === 'progress' && Array.isArray(msg.updates)) {
+        const updates = msg.updates.map((u: any) => ({ index: Number(u.index), point: sanitize(u.point) }));
+        for (const u of updates) if (u.point && u.index >= 0 && u.index < partial.length) partial[u.index] = u.point;
+        opts.onProgress?.(Number(msg.done) || 0, Number(msg.total) || slides.length, updates);
+      } else if (msg.type === 'final' && Array.isArray(msg.points)) {
+        const points = msg.points.map(sanitize);
+        for (let i = 0; i < partial.length; i++) if (!points[i] && partial[i]) points[i] = partial[i];
+        final = { points, aiCount: points.filter(Boolean).length };
+      } else if (msg.type === 'error') {
+        return true;
       }
+      return false;
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() || '';
+        for (const line of lines) if (handleLine(line)) break;
+      }
+      buffer += decoder.decode();
+      if (buffer.trim()) handleLine(buffer); // final line without newline
+    } catch {
+      // Timeout/network mid-stream: keep partial AI below.
     }
-    return final && final.aiCount ? final : null;
+    const finalResult = final as AiPlanResult | null;
+    if (finalResult && finalResult.aiCount) return finalResult;
+    const aiCount = partial.filter(Boolean).length;
+    return aiCount ? { points: partial, aiCount } : null;
   } finally {
     clearTimeout(timer);
   }
@@ -594,6 +612,17 @@ const ENGLISH_TEMPLATE: [RegExp, string][] = [
   [/Is slide par photo ya diagram hai\. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge\./g, 'This slide has a photo or diagram. Look at it carefully first, then we will talk about it.'],
   [/⚠️ Exam trap: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye\./g, '⚠️ Exam trap: While reading the options, match each option with the chapter fact; do not stop at the first option you see.'],
 ];
+
+ENGLISH_TEMPLATE.push(
+  [/Is slide par photo ya diagram hai[^.]*\./g, 'This slide has a photo or diagram. Look at it carefully first, then we will talk about it.'],
+  [/Students response: \(students ek saath bolte hain\)/g, 'Students response: (students answer together)'],
+  [/Students response: \(students pehle khud soch kar jawab bolte hain\)/g, 'Students response: (students think first, then answer)'],
+  [/ki sabse important baat kya hai\?/g, '— what is its most important point?'],
+  [/Memory trick: Chain yaad rakhiye/g, 'Memory trick: Remember this chain'],
+  [/Students se ye chain ek saath bulwaiye\./g, 'Make students say this chain together.'],
+  [/Exam alert: Option padhte samay[^.]*\./g, 'Exam alert: Match each option with the chapter fact; do not stop at the first option you see.'],
+  [/Is sawaal ko dhyaan se padhiye\./g, 'Read this question carefully.'],
+);
 
 export function localizePlan(points: string[], language: LectureLanguage): string[] {
   if (language !== 'english') return points;
@@ -820,12 +849,18 @@ function factConnector(fact:string,i:number):string{
   return CONNECTORS[i%CONNECTORS.length];
 }
 export function analyzeSlide(linesRaw:string[],page:number){
-  const lines=readableLines(linesRaw).filter(l=>!isNoise(l));
+  let lines=readableLines(linesRaw).filter(l=>!isNoise(l));
+  // Never a bare "Slide N" placeholder when the page has text: if the
+  // garble filter dropped everything, fall back to sanitized raw lines
+  // (noise headers still stripped) so real facts are spoken.
+  if(!lines.length){
+    lines=linesRaw.map(l=>sanitizeCueText(String(l||''))).map(clean).filter(l=>l.length>=3&&!isNoise(l));
+  }
   const kind=classify(lines,page);
   // Heading = most title-like line near top: not a bullet, not a
   // footer, prefers a line naming the topic over the running header.
   const headingCandidates=lines.slice(0,8).filter(l=>!/^[▸•\-*★]/.test(l)&&l.length>=8&&l.length<=90&&/[\u0900-\u097F]/.test(l));
-  const heading=(headingCandidates[0]||lines[0]||`Slide ${page}`).trim();
+  const heading=(headingCandidates[0]||lines.find(l=>l.length>=3)||`Slide ${page}`).trim();
   const facts=lines.filter(l=>clean(l)!==clean(heading)&&(l.length>=12||/[\u0900-\u097F]/.test(l)));
   const terms=keyTerms(lines);
   const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);

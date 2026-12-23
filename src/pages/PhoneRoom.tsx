@@ -772,8 +772,11 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
         />
       ) : (
         /* Accessible Drawing Toolbar (floating pill in Fullscreen, full dock otherwise) */
-        <footer className="shrink-0 border-t border-white/10 bg-slate-900/95 px-1.5 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur-md">
-          <div className="mx-auto flex max-w-lg items-center justify-around gap-0.5">
+        <footer className="shrink-0 border-t border-white/10 bg-slate-900/95 px-1 py-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur-md">
+          {/* All 9 tools fit on one phone row (Pen Mark Laser Move Erase
+              Style Undo Redo Hide) — grid, no cut-off Hide, no scroll
+              needed. touch-pan-x kept as swipe fallback on tiny screens. */}
+          <div className="mx-auto grid max-w-lg touch-pan-x grid-cols-9 items-center gap-0.5 overflow-x-auto">
             {[
               { id: 'pen' as StrokeTool, label: 'Pen', icon: Pen, activeBg: 'bg-[#7E03FC]' },
               {
@@ -809,12 +812,12 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                   aria-label={item.label}
                   title={item.label}
                   aria-pressed={active}
-                  className={`flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 transition active:scale-95 ${
+                  className={`flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 transition active:scale-95 ${
                     active ? `${item.activeBg} text-white shadow-lg` : 'text-slate-300'
                   }`}
                 >
                   <Icon className="h-4 w-4" />
-                  <span className="mt-0.5 text-[10px] font-medium">
+                  <span className="mt-0.5 text-[9px] font-medium">
                     {item.label}
                   </span>
                 </button>
@@ -829,13 +832,13 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               aria-label="Colour, size and opacity"
               title="Colour, size and opacity"
               aria-expanded={showColors}
-              className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95"
+              className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95"
             >
               <span
                 className="h-4 w-4 rounded-full border-2 border-white shadow-xs"
                 style={{ backgroundColor: color }}
               />
-              <span className="mt-0.5 text-[10px] font-medium">Style</span>
+              <span className="mt-0.5 text-[9px] font-medium">Style</span>
             </button>
 
             <button
@@ -846,10 +849,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               disabled={pageStrokes.length === 0}
               aria-label="Undo last stroke"
               title="Undo"
-              className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
+              className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
             >
               <Undo2 className="h-4 w-4" />
-              <span className="mt-0.5 text-[10px] font-medium">Undo</span>
+              <span className="mt-0.5 text-[9px] font-medium">Undo</span>
             </button>
 
             <button
@@ -860,10 +863,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
               disabled={redoCount === 0}
               aria-label="Redo stroke"
               title="Redo"
-              className="flex h-11 min-w-[40px] flex-1 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
+              className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl px-1 text-slate-300 transition active:scale-95 disabled:opacity-30"
             >
               <Redo2 className="h-4 w-4" />
-              <span className="mt-0.5 text-[10px] font-medium">Redo</span>
+              <span className="mt-0.5 text-[9px] font-medium">Redo</span>
             </button>
 
             <button
@@ -876,10 +879,10 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                 aria-label="Hide drawing tools"
               title="Hide tools"
                 aria-expanded={true}
-                className="flex h-11 min-w-[44px] flex-1 flex-col items-center justify-center rounded-xl bg-white/10 px-1 text-white transition active:scale-95"
+                className="flex h-11 min-w-0 flex-col items-center justify-center rounded-xl bg-white/10 px-1 text-white transition active:scale-95"
               >
                 <EyeOff className="h-4 w-4" />
-                <span className="mt-0.5 text-[10px] font-bold">
+                <span className="mt-0.5 text-[9px] font-bold">
                   Hide
                 </span>
               </button>
@@ -950,7 +953,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
                   className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl bg-white/10 px-3 text-xs font-semibold text-white"
                 >
                   <FilePlus2 className="h-4 w-4" />
-                  + Blank Slide
+                  Blank Slide
                 </button>
 
                 <button

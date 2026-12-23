@@ -22,8 +22,8 @@ import {
   MicOff,
   Pause,
   Play,
-  Minus,
-  Plus,
+  ZoomIn,
+  ZoomOut,
   RotateCcw,
   Settings,
   Smartphone,
@@ -60,6 +60,7 @@ import {
   type RecordingRecoveryMeta,
 } from '../lib/recordingRecovery';
 import type { LibraryItem, StrokeTool } from '../types';
+import { loadToolSettings, saveToolSettings, sizeForTool, withRecentColor, type ToolSettings } from '../lib/toolSettings';
 import { finalizeRecordingBlob } from '../lib/finalizeRecording';
 import { createSlideCaptureStream, RECORDING_QUALITY_PRESETS, type RecordingQuality } from '../lib/slideCapture';
 
@@ -86,6 +87,8 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     emitStrokePoints,
     emitStrokeEnd,
     emitStrokeCancel,
+    emitLaserMove,
+    emitLaserEnd,
     clearPage,
     emitTogglePresent,
     recordingCommand,
@@ -117,11 +120,25 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
   const [copied, setCopied] = useState(false);
   const [presentMode, setPresentMode] = useState(false);
   const [presentControlsHidden, setPresentControlsHidden] = useState(false);
-  // Drawing tools in Present mode (pencil / colour / eraser / undo).
-  // Sir reported the eye/Hide bar had no tools to bring back.
-  const [presentTool, setPresentTool] = useState<StrokeTool>('pen');
-  const [presentColor, setPresentColor] = useState('#EF4444');
-  const [showPresentColors, setShowPresentColors] = useState(false);
+  // Complete drawing toolset in Present mode — same inventory as the
+  // phone dock (Pen, Mark/highlighter, Laser, Move, Erase, Style
+  // colour/size/opacity, Undo, Redo, Hide). Settings persist like phone.
+  const [toolSettings, setToolSettings] = useState<ToolSettings>(loadToolSettings);
+  const [presentTool, setPresentTool] = useState<StrokeTool>(() => loadToolSettings().tool);
+  const presentColor = toolSettings.color;
+  const [showPresentStyle, setShowPresentStyle] = useState(false);
+  const updateToolSettings = (patch: Partial<ToolSettings>) =>
+    setToolSettings((prev) => { const next = { ...prev, ...patch }; saveToolSettings(next); return next; });
+  const selectPresentTool = (next: StrokeTool) => {
+    setPresentTool(next); setShowPresentStyle(false);
+    if (next === 'pen' || next === 'highlighter' || next === 'eraser') updateToolSettings({ tool: next });
+  };
+  const pickPresentColor = (value: string) => {
+    setToolSettings((prev) => { const next = withRecentColor(prev, value); saveToolSettings(next); return next; });
+    if (presentTool === 'eraser' || presentTool === 'laser' || presentTool === 'pan') selectPresentTool('pen');
+  };
+  const presentStrokeSize = sizeForTool(toolSettings, presentTool);
+  const presentOpacity = presentTool === 'highlighter' ? Math.min(toolSettings.opacity, 0.6) : toolSettings.opacity;
   const [showQrPanel, setShowQrPanel] = useState(true);
   const [showSlidesPanel, setShowSlidesPanel] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -1245,7 +1262,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               title="Add a blank whiteboard slide"
             >
               <FilePlus2 className="h-3.5 w-3.5" />
-              {addingBlank ? 'Adding...' : '+ Blank Slide'}
+              {addingBlank ? 'Adding...' : 'Blank Slide'}
             </button>
 
             <button
@@ -1598,6 +1615,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               interactive={presentMode && !presentControlsHidden}
               tool={presentTool}
               color={presentColor}
+              strokeSize={presentStrokeSize}
+              strokeOpacity={presentOpacity}
+              onLaserMove={(pageNum, point) => emitLaserMove(pageNum, point)}
+              onLaserEnd={emitLaserEnd}
               onStrokeStart={(pageNum, stroke) => emitStrokeStart(pageNum, stroke)}
               onStrokePoints={(pageNum, strokeId, points) => emitStrokePoints(pageNum, strokeId, points)}
               onStrokeEnd={(pageNum, stroke) => emitStrokeEnd(pageNum, stroke)}
@@ -1619,6 +1640,10 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               interactive={presentMode && !presentControlsHidden}
               tool={presentTool}
               color={presentColor}
+              strokeSize={presentStrokeSize}
+              strokeOpacity={presentOpacity}
+              onLaserMove={(point) => emitLaserMove(currentPage, point)}
+              onLaserEnd={emitLaserEnd}
               onStrokeStart={(stroke) => emitStrokeStart(currentPage, stroke)}
               onStrokePoints={(strokeId, points) => emitStrokePoints(currentPage, strokeId, points)}
               onStrokeEnd={(stroke) => emitStrokeEnd(currentPage, stroke)}
@@ -1642,7 +1667,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
                   title="Zoom out (synced)"
                 >
-                  <Minus className="h-3.5 w-3.5" />
+                  <ZoomOut className="h-4 w-4" />
                 </button>
                 <span className="font-mono-code min-w-[48px] text-center tabular-nums">
                   {Math.round(viewport.zoom * 100)}%
@@ -1654,7 +1679,7 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
                   className="cursor-pointer rounded-lg p-1 hover:bg-slate-100"
                   title="Zoom in (synced)"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <ZoomIn className="h-4 w-4" />
                 </button>
 
                 <button
@@ -1806,20 +1831,22 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
               currentPage={currentPage}
               totalPages={totalPages}
               tool={presentTool}
-              color={presentColor}
-              colorsOpen={showPresentColors}
+              settings={toolSettings}
+              styleOpen={showPresentStyle}
               recording={recording}
               startingRecording={startingRecording}
               canUndo={pageStrokes.length > 0}
+              canRedo={(roomState?.redoCountByPage?.[String(currentPage)] || 0) > 0}
               onPrevPage={handlePrevPage}
               onNextPage={handleNextPage}
-              onSelectTool={(t) => { setPresentTool(t); setShowPresentColors(false); }}
-              onToggleColors={() => setShowPresentColors((v) => !v)}
-              onSelectColor={(c) => { setPresentColor(c); setPresentTool('pen'); setShowPresentColors(false); }}
+              onSelectTool={selectPresentTool}
+              onToggleStyle={() => setShowPresentStyle((v) => !v)}
+              onUpdateSettings={updateToolSettings}
+              onPickColor={pickPresentColor}
               onUndo={() => undoStroke(currentPage)}
               onRedo={() => redoStroke(currentPage)}
               onRecord={toggleRecording}
-              onHide={() => { setShowPresentColors(false); setPresentControlsHidden(true); }}
+              onHide={() => { setShowPresentStyle(false); setPresentControlsHidden(true); }}
               onExit={togglePresentMode}
             />
           )}

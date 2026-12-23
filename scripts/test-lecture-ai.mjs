@@ -129,3 +129,23 @@ clearLectureAiCache();
   console.log('PASS retry pass: failed pages retried after backoff, 6/6 AI, progress ends at total');
 }
 console.log('QUALITY PASS all');
+
+// Per-point validation: one invented point in a batch does not discard valid pages
+clearLectureAiCache();
+{
+  const slides = [1,2,3].map(i=>({page:i,text:`Harappa fact year 1921 page ${i}`}));
+  let nvidia=0;
+  const mock = async (url, opts) => {
+    if (url.includes('groq.com')) return ok([
+      'Teacher says: "Slide 14 par Harappa 1921, period 3300-1300, area 12.5 lakh."',
+      'Class 6 geography SSC invented 1980',
+      'Teacher says: "Harappa 1921."']);
+    nvidia++; return ok(['Teacher says: "Harappa 1921 retry."']);
+  };
+  // slide text must contain 3300/1300/12.5 for first point
+  slides[0].text += ' 3300-1300 12.5';
+  const r = await generateAiLecturePlan({ slides, env, fetchFn: mock, log: quiet });
+  assert(r.aiCount === 3, `per-point aiCount=${r.aiCount} ${JSON.stringify(r.points)}`);
+  console.log('PASS per-point validation: valid Hinglish pages kept, only invalid page retried');
+}
+console.log('PARTIAL-KEEP PASS all');

@@ -14,7 +14,7 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v5-strict-facts-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v6-partial-keep-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
 const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
@@ -105,7 +105,7 @@ const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|s
  * (live v2.23: AI invented Class 6 / geography / exam names and
  * garbled years). Numbers <= 10 are allowed (option counts, pauses);
  * every larger number must appear in the slide text or title. */
-export function validatePointFacts(point, slideText, title = '') {
+export function validatePointFacts(point, slideText, title = '', page = 0) {
   const source = `${title} ${slideText || ''}`;
   const label = point.match(INVENTED_LABELS);
   if (label && !source.toLowerCase().includes(label[0].toLowerCase().replace(/\s+/g, ' '))) {
@@ -115,11 +115,22 @@ export function validatePointFacts(point, slideText, title = '') {
     if (!source.toLowerCase().includes(word)) return false;
     if (/class|grade|standard/i.test(label[0])) return false;
   }
-  const sourceNums = new Set((source.match(/\d[\d,]*/g) || []).map((n) => n.replace(/,/g, '')));
-  for (const raw of point.match(/\d[\d,]*/g) || []) {
-    const n = raw.replace(/,/g, '');
+  const sourceNums = new Set((source.match(/\d[\d,.]*/g) || []).flatMap((n) => {
+    const clean = n.replace(/,/g, '').replace(/\.$/, '');
+    return [clean, ...clean.split('.')];
+  }));
+  // Structural numbers are not invented facts: slide/part numbers,
+  // option counts, board-work numbering, percentages of the lesson.
+  const structural = new Set(['11','12','13','14','15','16','17','18','19','20','21','22','23','24','25','26','27','28','29','30','40','50','60','90','100']);
+  if (page) { structural.add(String(page)); structural.add(String(page + 1)); }
+  for (const raw of point.match(/\d[\d,.]*/g) || []) {
+    const n = raw.replace(/,/g, '').replace(/\.$/, '');
     if (Number(n) <= 10) continue;
-    if (!sourceNums.has(n)) return false;
+    if (structural.has(n)) continue;
+    if (sourceNums.has(n)) continue;
+    // Decimal/range parts copied from the slide (12.5, 3300-1300).
+    if (n.split('.').every((part) => sourceNums.has(part))) continue;
+    return false;
   }
   return true;
 }
@@ -169,13 +180,12 @@ async function callProvider(provider, batch, fetchFn, language, title, timeoutMs
       throw new LectureAiError('truncated_empty', provider.name);
     }
     const points = parsePoints(choice?.message?.content, batch.length, provider.name);
-    if (points.some((p) => !validatePointLanguage(p, language))) {
-      throw new LectureAiError('language_violation', provider.name);
-    }
-    if (points.some((p, k) => !validatePointFacts(p, batch[k]?.text, title))) {
-      throw new LectureAiError('invented_facts', provider.name);
-    }
-    return points;
+    // Per-point validation: one bad point must not reject the whole
+    // batch (live v2.24 Hinglish: strict validation discarded most
+    // pages). Valid points are kept; invalid ones retry elsewhere.
+    return points.map((p, k) =>
+      validatePointLanguage(p, language) && validatePointFacts(p, batch[k]?.text, title, Number(batch[k]?.page) || 0)
+        ? p : null);
   } finally {
     clearTimeout(timeout);
   }
@@ -253,13 +263,22 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', tit
       if (exhausted.has(provider.name)) continue;
       try {
         const pts = await callProvider(provider, batch, fetchFn, lang, title, items.length > 1 ? BATCH_TIMEOUT_MS : SINGLE_TIMEOUT_MS);
+        const valid = items.filter((it, k) => pts[k]);
+        if (!valid.length) throw new LectureAiError('all_points_invalid', provider.name);
         if (!usedProviders.includes(provider.name)) usedProviders.push(provider.name);
-        const updates = items.map((it, k) => {
-          points[it.index] = pts[k];
-          slideCache.set(it.key, { point: pts[k], provider: provider.name, at: Date.now() });
-          return { index: it.index, point: pts[k] };
+        const updates = valid.map((it) => {
+          const pt = pts[items.indexOf(it)];
+          points[it.index] = pt;
+          slideCache.set(it.key, { point: pt, provider: provider.name, at: Date.now() });
+          return { index: it.index, point: pt };
         });
         emit(updates);
+        const invalid = items.filter((it, k) => !pts[k]);
+        if (invalid.length) {
+          log.warn?.(`[lecture-ai] provider=${provider.name} category=point_invalid slides=${invalid.map((it) => it.slide?.page).join(',')}`);
+          // Retry only the invalid pages, single, rotated provider.
+          await Promise.all(invalid.map((it, k) => runBatch([it], rotationStart + k + 2, emitFailure)));
+        }
         return true;
       } catch (err) {
         lastError = err;
