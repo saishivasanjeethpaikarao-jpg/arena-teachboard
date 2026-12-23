@@ -12,7 +12,7 @@ import { clampViewport, zoomAtAnchor } from './viewport';
 
 export type RecordingStatus = 'idle' | 'recording' | 'paused';
 export interface RecordingState { status: RecordingStatus; seconds: number; }
-export interface RecordingCommand { action: 'pause' | 'resume'; id: number; }
+export interface RecordingCommand { action: 'pause' | 'resume' | 'stop'; id: number; }
 
 export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
   const roomCode = String(code || '').toUpperCase();
@@ -185,7 +185,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     });
 
     socket.on('recording-command', ({ action, id }: RecordingCommand) => {
-      if (action === 'pause' || action === 'resume') setRecordingCommand({ action, id: Number(id) || Date.now() });
+      if (action === 'pause' || action === 'resume' || action === 'stop') setRecordingCommand({ action, id: Number(id) || Date.now() });
     });
 
     socket.on('stroke-start', ({ page, stroke }: { page: number; stroke: Stroke }) => {
@@ -468,7 +468,7 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
     socketRef.current?.emit('recording-state', { code: roomCode, state });
   }, [roomCode]);
 
-  const emitRecordingCommand = useCallback((action: 'pause' | 'resume') => {
+  const emitRecordingCommand = useCallback((action: 'pause' | 'resume' | 'stop') => {
     if (!socketRef.current?.connected) return;
     socketRef.current.emit('recording-command', { code: roomCode, action, id: Date.now() });
   }, [roomCode]);

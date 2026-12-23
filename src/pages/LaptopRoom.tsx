@@ -728,25 +728,31 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
     }
   }, [toast, persistRecoveryMeta, micEnabled]);
 
-  // Phone fullscreen Pause/Play controls the laptop recorder.
+  const stopRecording = useCallback(() => {
+    if (!mediaRecorderRef.current) return;
+    if (mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      stopRecordingTracks();
+      setRecording(false);
+      setRecordingPaused(false);
+      setRecordingPreviewStream(null);
+      mediaRecorderRef.current = null;
+    }
+  }, []);
+
+  // Phone fullscreen Pause/Play/Stop controls the laptop recorder.
   useEffect(() => {
     if (!recordingCommand) return;
     if (recordingCommand.id <= lastRecordingCommandIdRef.current) return;
     lastRecordingCommandIdRef.current = recordingCommand.id;
-    setRecordingPause(recordingCommand.action === 'pause');
-  }, [recordingCommand, setRecordingPause]);
+    if (recordingCommand.action === 'stop') stopRecording();
+    else setRecordingPause(recordingCommand.action === 'pause');
+  }, [recordingCommand, setRecordingPause, stopRecording]);
 
   const toggleRecording = async () => {
     if (recording && mediaRecorderRef.current) {
-      if (mediaRecorderRef.current.state !== 'inactive') {
-        mediaRecorderRef.current.stop();
-      } else {
-        stopRecordingTracks();
-        setRecording(false);
-        setRecordingPaused(false);
-        setRecordingPreviewStream(null);
-        mediaRecorderRef.current = null;
-      }
+      stopRecording();
       return;
     }
     if (startingRecording || startingRef.current) return;
@@ -1787,17 +1793,17 @@ export const LaptopRoom: React.FC<LaptopRoomProps> = ({ code, onNavigate }) => {
             </div>
           )}
 
-          {/* Hide also hides the recording pill/timing from screen;
-              recording continues, only the transparent restore button
-              remains. Show Controls brings the pill back. */}
-          {recording && presentMode && !presentControlsHidden && (
-            <div className="fixed top-4 right-4 z-40 flex h-11 items-center gap-2 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md" role="status" aria-live="polite">
+          {/* Recording controls are NEVER hidden: while recording or
+              paused in fullscreen/Present, timer + Pause/Play + Stop stay
+              visible and reachable even after Hide hides the toolbar. */}
+          {recording && presentMode && (
+            <div data-recording-controls className="fixed top-3 right-3 z-50 flex h-11 max-w-[calc(100vw-1.5rem)] items-center gap-1.5 rounded-full bg-slate-900/92 pr-1.5 pl-3 text-white shadow-lg ring-1 ring-white/20 backdrop-blur-md sm:top-4 sm:right-4 sm:gap-2" role="status" aria-live="polite">
               <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${recordingPaused ? 'bg-amber-400' : 'bg-red-500 animate-pulse'}`} />
               {recordingPreviewStream && (
-                <video ref={presentPreviewVideoRef} muted playsInline className="h-8 w-14 shrink-0 rounded-md bg-black object-contain" title="Exact recording preview" />
+                <video ref={presentPreviewVideoRef} muted playsInline className="hidden h-8 w-14 shrink-0 rounded-md bg-black object-contain sm:block" title="Exact recording preview" />
               )}
               <span className="text-xs font-bold whitespace-nowrap">
-                {recordingPaused ? 'Paused' : 'Recording'} <span className="font-mono-code tabular-nums">{formatDuration(recordSeconds)}</span>
+                <span className="hidden sm:inline">{recordingPaused ? 'Paused' : 'Recording'} </span><span className="font-mono-code tabular-nums">{formatDuration(recordSeconds)}</span>
               </span>
               <button
                 onClick={() => setRecordingPause(!recordingPaused)}

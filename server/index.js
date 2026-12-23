@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.29.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.30.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -1090,7 +1090,7 @@ io.on('connection', (socket) => {
 
   socket.on('recording-command', async ({ code, action, id }) => {
     const room = await joinedRoom(code);
-    if (!room || socket.data.role !== 'phone' || !['pause', 'resume'].includes(action)) return;
+    if (!room || socket.data.role !== 'phone' || !['pause', 'resume', 'stop'].includes(action)) return;
     socket.to(room.code).emit('recording-command', { action, id: Number(id) || Date.now() });
   });
 
