@@ -257,7 +257,7 @@ export const PhoneRoom: React.FC<PhoneRoomProps> = ({ code, onNavigate }) => {
   })();
   // Phone Undo must enable the moment a stroke is drawn here, even if
   // a state sync has not caught up (v2.34 local ledger).
-  const effectiveUndoPage = undoPage || localUndoPage;
+  const effectiveUndoPage = localUndoPage || undoPage; // just-drawn page first
   const redoCount = roomState?.redoCountByPage?.[String(currentPage)] || 0;
   const canvasSettings = roomState?.canvasSettings || {
     pattern: 'grid' as const,

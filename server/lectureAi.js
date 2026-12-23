@@ -4,6 +4,11 @@
 // Expected answer / Memory trick / Exam alert, page by page.
 // Single fast pass (Shiv, 23 Dec 2026): no over-validation, no retry
 // loops, no single-slide retries — those caused slow, low aiCount.
+// v2.34.1 minimal guard only: a point with an invented big/decimal
+// number, wrong language, or credit words is dropped alone (Smart
+// stays, no extra provider call, batch mates still land). Live
+// slide 15 invented 375-400 thickness + years 2000/2025 in English
+// on a symbols slide when the guard was fully removed.
 // A batch tries each provider once; a failed batch keeps Smart Plan
 // for those pages (honestly labelled) and landed pages accumulate in
 // the per-slide cache across opens.
@@ -124,6 +129,55 @@ export function stripSlideCredits(text) {
     .join('\n');
 }
 
+// --- Minimal fact/language guard (v2.34.1) ---------------------------
+// Cheap string checks only, no extra provider call: a failing point
+// is dropped, its batch mates land, Smart stays on that page and the
+// background engine retries it on the next open.
+const HINGLISH_MARKERS = new Set(('hai hain ka ki ke mein aur yeh aaj hum aap doston bachcho baccho samjhenge samajh dekhiye dhyaan yaad matlab kyunki isliye bhi tha thi the raha rahi karke wala wali phir pehle baad saath bina hota hoti hua hui gaya gayi karte karna chahiye boliye suniye sochiye dekho rakho rakhenge milega milta').split(' '));
+function normalizeDigits(text) {
+  return String(text || '')
+    .replace(/[०-९]/g, (d) => String('०१२३४५६७८९'.indexOf(d)))
+    .replace(/(\d),(\d)/g, '$1$2');
+}
+function numberTokens(text) {
+  return normalizeDigits(text).match(/\d+(?:\.\d+)?/g) || [];
+}
+function slideNumberSet(text) {
+  const set = new Set();
+  const tokens = numberTokens(text);
+  for (const t of tokens) {
+    set.add(t);
+    if (t.includes('.')) t.split('.').forEach((part) => set.add(part));
+  }
+  // Year-range shorthand: slide "1853-73" also allows "1873".
+  const years = tokens.filter((t) => /^\d{4}$/.test(t)).map(Number);
+  for (const t of tokens) {
+    if (/^\d{1,2}$/.test(t)) for (const y of years) set.add(String(Math.floor(y / 100) * 100 + Number(t)));
+  }
+  return set;
+}
+export function pointGuardReason(point, slideText, language = 'hinglish', page = 0) {
+  const text = String(point || '');
+  if (CREDIT_RE.test(text)) return 'credit';
+  const allowed = slideNumberSet(slideText);
+  if (page) { allowed.add(String(page)); allowed.add(String(page + 1)); }
+  for (const t of numberTokens(text)) {
+    // Small integers are structural (options, counts, steps, ratios).
+    if (!t.includes('.') && Number(t) < 100) continue;
+    if (!allowed.has(t)) return `invented_number_${t}`;
+  }
+  const says = (text.match(/Teacher says:?([\s\S]*?)(?:Students response|Important facts|Board work|Teacher asks|$)/i)?.[1] || text);
+  const devanagari = (says.match(/[\u0900-\u097F]/g) || []).length;
+  const words = says.toLowerCase().match(/[a-z]+/g) || [];
+  const hindiWords = words.filter((w) => HINGLISH_MARKERS.has(w)).length;
+  if (language === 'english') {
+    if (devanagari > 20 || hindiWords >= 5) return 'language_english';
+  } else if (devanagari < 5 && hindiWords < 3) {
+    return 'language_hinglish';
+  }
+  return null;
+}
+
 async function callProvider(provider, batch, fetchFn, language, title) {
   const slideText = batch
     .map((s) => `Slide ${Number(s?.page) || '?'}:\n${String(s?.text || '').slice(0, 700)}`)
@@ -217,7 +271,7 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   const total = slides.length;
   const points = new Array(total).fill(null);
   const usedProviders = [];
-  const stats = { cacheHits: 0, providerCalls: 0, rateLimited: 0, calls: [] };
+  const stats = { cacheHits: 0, providerCalls: 0, rateLimited: 0, guarded: 0, calls: [] };
   const deadline = startedAt + budgetMs;
   const landed = new Set();
   const emit = (updates) => {
@@ -229,7 +283,10 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
   const cachedUpdates = [];
   slides.forEach((slide, i) => {
     const key = slideCacheKey(slide, lang);
-    const hit = slideCache.get(key);
+    let hit = slideCache.get(key);
+    if (hit && pointGuardReason(hit.point, slide.text, lang, slide.page)) {
+      slideCache.delete(key); hit = null; // bad cached point never served again
+    }
     if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
       points[i] = hit.point; stats.cacheHits += 1;
       if (!usedProviders.includes(hit.provider)) usedProviders.push(hit.provider);
@@ -284,6 +341,12 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
         stats.calls.push(call);
         log.warn?.(`[lecture-ai] ok provider=${provider.name} model=${provider.model} slides=${call.slides.join(',')} ms=${ms} promptTokens=${call.promptTokens} completionTokens=${call.completionTokens}`);
         emit(items.map((it, k) => {
+          const reason = pointGuardReason(pts[k], it.slide.text, lang, it.slide.page);
+          if (reason) {
+            stats.guarded += 1;
+            log.warn?.(`[lecture-ai] guard drop slide=${it.slide.page} reason=${reason} provider=${provider.name}`);
+            return { index: it.index, point: null };
+          }
           points[it.index] = pts[k];
           slideCache.set(it.key, { point: pts[k], provider: provider.name, at: Date.now() });
           return { index: it.index, point: pts[k] };
@@ -333,6 +396,6 @@ export async function generateAiLecturePlan({ slides: rawSlides, language = 'hin
 
   const aiCount = points.filter(Boolean).length;
   stats.ms = Date.now() - startedAt;
-  log.warn?.(`[lecture-ai] done aiCount=${aiCount}/${total} ms=${stats.ms} cacheHits=${stats.cacheHits} calls=${stats.providerCalls} rateLimited=${stats.rateLimited}`);
+  log.warn?.(`[lecture-ai] done aiCount=${aiCount}/${total} ms=${stats.ms} cacheHits=${stats.cacheHits} calls=${stats.providerCalls} rateLimited=${stats.rateLimited} guarded=${stats.guarded}`);
   return { points, provider: usedProviders.join('+'), providers: usedProviders, aiCount, total, stats };
 }

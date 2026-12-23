@@ -562,6 +562,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     }
   };
 
+  // Also bound to onPointerCancel: a scroll takeover / drag-out must
+  // commit the painted stroke so it is stored and Undo can remove it,
+  // not leave a visible stroke with Undo disabled (locked slide).
   const finishStroke = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawCanvasRef.current) return;
 
@@ -602,12 +605,6 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
     onStrokeEnd?.(completed);
   };
 
-  const cancelPointer = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    try { drawCanvasRef.current?.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    panStartRef.current = null;
-    moveCursor(null);
-    cancelActiveStroke();
-  };
 
   // Anchor offset of a client point from the stage centre, in stage-size
   // fractions. The stage rect already includes pan+zoom, so recover the
@@ -752,7 +749,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
-            onPointerCancel={cancelPointer}
+            onPointerCancel={finishStroke}
             onPointerLeave={() => moveCursor(null)}
             className={`absolute inset-0 block ${
               tool === 'pan' || (!interactive && allowPanOnDrag)

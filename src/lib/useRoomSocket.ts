@@ -430,9 +430,15 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const emitStrokeStart = useCallback(
     (page: number, stroke: Stroke) => {
+      // Ledger at START, not only at end (phone Undo, locked slide):
+      // if pointerup never lands (scroll takeover / drag out /
+      // pointercancel) the painted stroke still has an Undo target.
+      undoneIdsRef.current.delete(stroke.id);
+      localStrokesRef.current.set(stroke.id, { page, stroke, at: Date.now() });
+      refreshLocalUndoPage();
       socketRef.current?.emit('stroke-start', { code: roomCode, page, stroke });
     },
-    [roomCode]
+    [roomCode, refreshLocalUndoPage]
   );
 
   const emitStrokePoints = useCallback(
@@ -484,9 +490,11 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
 
   const emitStrokeCancel = useCallback(
     (strokeId: string) => {
+      localStrokesRef.current.delete(strokeId);
+      refreshLocalUndoPage();
       socketRef.current?.emit('stroke-cancel', { code: roomCode, strokeId });
     },
-    [roomCode]
+    [roomCode, refreshLocalUndoPage]
   );
 
   const emitLaserMove = useCallback(
@@ -512,13 +520,18 @@ export function useRoomSocket(code: string, role: 'laptop' | 'phone') {
         .filter((e) => e.page === page && !undoneIdsRef.current.has(e.stroke.id))
         .sort((a, b) => b.at - a.at)[0];
       if (!list.length && !localLatest) return; // nothing to undo
-      const removedId = list.length ? list[list.length - 1].id : localLatest.stroke.id;
+      // Newest wins: a just-drawn stroke may not be in roomState yet,
+      // and list-last may be an older stroke on the same page.
+      const listLast = list[list.length - 1];
+      const removedId = localLatest && (!listLast || localLatest.at >= (Number(String(listLast.id).split('-')[0]) || 0))
+        ? localLatest.stroke.id
+        : listLast.id;
       localStrokesRef.current.delete(removedId);
       refreshLocalUndoPage();
       undoneIdsRef.current.add(removedId);
       if (roomStateRef.current) {
         roomStateRef.current = { ...roomStateRef.current,
-          strokesByPage: { ...roomStateRef.current.strokesByPage, [key]: list.slice(0, -1) } };
+          strokesByPage: { ...roomStateRef.current.strokesByPage, [key]: list.filter((x) => x.id !== removedId) } };
       }
       setRoomState((prev) => {
         if (!prev) return prev;

@@ -27,7 +27,7 @@ import { runLectureAiEngine } from '../lib/lectureAiEngine';
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 14;
+const PLAN_VERSION = 15;
 
 interface StoredCue {
   points: string[];
