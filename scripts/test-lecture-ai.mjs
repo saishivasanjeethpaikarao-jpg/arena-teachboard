@@ -169,3 +169,21 @@ clearLectureAiCache();
   console.log('PASS unit-aware: 12.5 lakh sq km area only, misuse/extent-missing rejected and retried');
 }
 console.log('UNIT PASS all');
+
+// Page2/3 live regressions: credits, personality, Hinglish-English, greeting repeat
+clearLectureAiCache();
+{
+  const { validatePointFacts, stripSlideCredits } = await import('../server/lectureAi.js');
+  const slide2 = 'Map 2600-1900 BCE | Avantiputra, Wikimedia Commons, Creative Commons CC BY-SA copyright';
+  assert(!/Avantiputra|Wikimedia|Creative/i.test(stripSlideCredits(slide2)), 'credits stripped from payload');
+  assert(stripSlideCredits(slide2).includes('2600-1900'), 'map fact kept');
+  assert(!validatePointFacts('Teacher says: "Avantiputra ek important personality thi, Wikimedia Commons copyright hai."', slide2, '', 2), 'credit/personality rejected');
+  assert(!validatePointFacts('Teacher says: "Namaste doston, aaj hum aage badhte hain."', 'Harappa 1921', '', 3), 'greeting page>1 rejected');
+  assert(validatePointFacts('Teacher says: "Namaste doston, aaj hum shuru karte hain."', 'Harappa 1921', '', 1), 'greeting page1 allowed');
+  const english = 'Teacher says: "Today we will study the mature period of this civilisation and understand how the cities were planned with wide roads, covered drains and standard bricks in every house of the settlement during this long phase of urban life." Students response: "Yes"';
+  assert(!validatePointLanguage(english, 'hinglish'), 'full English rejected in Hinglish');
+  const hinglish = 'Teacher says: "Aaj hum is sabhyata ke paripakva kaal ko samjhenge, ye samay 2600 se 1900 BCE tak ka hai aur map mein ye kshetra saaf dikhai deta hai, isliye dhyaan se dekhiye aur yaad rakhiye." Students response: "Ji"';
+  assert(validatePointLanguage(hinglish, 'hinglish'), 'real Hinglish passes');
+  console.log('PASS page2/3: credits stripped, personality/greeting/full-English rejected, Hinglish passes');
+}
+console.log('CREDITS-HINGLISH PASS all');

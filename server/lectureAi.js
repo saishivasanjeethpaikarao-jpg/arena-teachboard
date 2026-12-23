@@ -14,7 +14,7 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v8-unit-cards-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v9-credits-hinglish-greeting-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
 const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
@@ -57,7 +57,7 @@ export function lectureAiProviders(env = process.env) {
 const SYSTEM = (n, language = 'hinglish', title = '') =>
   `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order.${title ? ` Chapter title is "${title}" — use exactly this as the chapter name; NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.` : ' NEVER use running headers/footers (SSC, Railway, GK, GS, HISTORY, page numbers, academy name) as the chapter or topic name.'} Each point: multi-line word-by-word speakable script ${language === 'english'
     ? 'in simple ENGLISH ONLY. Every single word must be English: no Hindi, no Hinglish, no Devanagari script (transliterate names into English letters). NEVER start with a Hindi/Hinglish greeting — forbidden words include Namaste, Chaliye, Aaj, Dhyaan, Samjhiye, Boliye, Kijiye, Kahani, Sawaal, Jawab. Start directly in English, e.g. "Students, today we study..."'
-    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). UNITS: copy every number together with its EXACT unit from the slide and never change its meaning — an area stays an area (e.g. 12.5 lakh sq km is the civilisation's AREA/extent, NEVER a duration like 12.5 thousand years), a duration stays a duration, a length stays a length. Never convert lakh/crore/thousand/million into another scale and never attach a different unit to a slide number. If the slide gives an extent/area figure, state it as extent/area in Teacher says AND Board work. Put EACH section label on its OWN line exactly as: Teacher says: / Students response: / Important facts (Board work): / Teacher asks: / Expected answer: / Memory trick: / Exam alert: — never run sections together in one line or separate them with | pipes. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. STRICT: never mention any class, grade, standard, subject name (geography, history, science), exam or board name (SSC, Railway, UPSC, board exam) unless those exact words appear in the slide text. Every number, year and date in your point must be copied from the slide text — never write a number that is not on the slide. If a fact is not on the slide, omit it; do not complete it from your own knowledge. Each point 700-1200 characters; do not write short points.`;
+    : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish). HINGLISH STRICT: Teacher says dialogue must be mostly Roman Hindi (hai, hain, ka, ki, mein, aaj, hum, ye, is, par, se, ko, aur) with only slide terms in English — a full-English Teacher says section is invalid'}. Format per point is a TEACHER'S CLASSROOM SCRIPT for THAT slide/page only, direct speakable lines in this exact structure: 'Teacher says: "..."' quoted dialogue covering EVERY fact on that slide in order (hook first), 'Students response: ...', 'Important facts (Board work):' with bullet lines, a small table only if the slide facts form person-year-work / direction-site / site-identity rows, 'Teacher asks: "..."', 'Expected answer: ...', 'Memory trick: ...' chain from actual names/dates, 'Exam alert: ...' from confusable dates/names/numbers, transition naming the next slide. Question slides: 'Examples Q&A' with question, all four options, answer and option explanations in the same Teacher says / Teacher asks / Expected answer structure. Mark 2-3 emphasis words with **word**. Dates/periods: copy the FULL range exactly as on the slide (e.g. 3300-1300 BCE, never just 3300). UNITS: copy every number together with its EXACT unit from the slide and never change its meaning — an area stays an area (e.g. 12.5 lakh sq km is the civilisation's AREA/extent, NEVER a duration like 12.5 thousand years), a duration stays a duration, a length stays a length. Never convert lakh/crore/thousand/million into another scale and never attach a different unit to a slide number. If the slide gives an extent/area figure, state it as extent/area in Teacher says AND Board work. Put EACH section label on its OWN line exactly as: Teacher says: / Students response: / Important facts (Board work): / Teacher asks: / Expected answer: / Memory trick: / Exam alert: — never run sections together in one line or separate them with | pipes. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark most confusable option. NEVER invent facts, examples, characters, scenes, analogies, dates or names not in slide text — storytelling means connecting the slide's own facts in order, adding nothing new. Every factual claim must come from the slide text given. STRICT: never mention any class, grade, standard, subject name (geography, history, science), exam or board name (SSC, Railway, UPSC, board exam) unless those exact words appear in the slide text. Every number, year and date in your point must be copied from the slide text — never write a number that is not on the slide. If a fact is not on the slide, omit it; do not complete it from your own knowledge. Each point 700-1200 characters; do not write short points. IMAGE CREDITS ARE NOT FACTS: never mention Wikimedia, Creative Commons, CC BY, copyright, image/photo credit or credit-author names (e.g. Avantiputra), and never invent a person/personality or their role from a picture credit. GREETING RULE: welcome/Namaste/good morning ONLY on slide 1; on every later slide continue the flow directly with the topic, no greeting, no re-introduction.`;
 
 class LectureAiError extends Error {
   constructor(category, provider) {
@@ -89,15 +89,46 @@ export function parsePoints(content, slideCount, providerName) {
   return points;
 }
 
+
+/** Image-credit noise (live page 2: AI spoke "Avantiputra important
+ * personality, Wikimedia Commons Creative Commons copyright" — a
+ * picture credit treated as a fact). Credits are stripped from the
+ * payload before prompt/cache/validation, and any point still
+ * mentioning them (or inventing a personality) is rejected. */
+const CREDIT_RE = /(wikimedia|creative\s*commons|cc\s*by(?:-sa)?|copyright|image\s*credit|photo\s*credit|picture\s*credit|avantiputra|©)/i;
+export function stripSlideCredits(text) {
+  return String(text || '')
+    .split('\n')
+    .flatMap((line) => line.split('|'))
+    .map((seg) => seg.trim())
+    .filter((seg) => seg && !CREDIT_RE.test(seg))
+    .join('\n');
+}
+const PERSONALITY_CLAIM = /\b(personality|important person|vyaktitva|mahatvapurna vyakti|samasyao?n? ko samadhan|problems? ko solve)\b/i;
+const GREETING_RE = /\b(namaste|welcome|good morning|good afternoon|swagat hai|aapka swagat)\b/i;
+
 const HINGLISH_MARKERS = /\b(namaste|chaliye|dhyaan|samjhiye|samjhaiye|boliye|kijiye|kahani|sawaal|jawab|aaj hum|yaad rakhiye|dekhiye|suniye|poochhiye)\b/i;
 /** English mode must contain no Hinglish greeting/template words and
  * no Devanagari script. A violating point is rejected so the batch
  * retries on the other provider / single slide. */
+const HINDI_WORDS = new Set('hai hain tha thi the ka ki ke ko mein me aaj hum ye yah is us par se aur doston students chaliye dekhiye samjhiye yaad rakhiye boliye kijiye kahani sawaal jawab dhyaan namaste chapter slide samay baat hota hoti karte karna gaya gayi raha rahi ab phir bhi nahi kya kaun kahan kaise kyun ek do sab har baad saath liye dwara'.split(' '));
 export function validatePointLanguage(point, language) {
-  if (language !== 'english') return true;
-  if (/[\u0900-\u097F]/.test(point)) return false;
-  if (HINGLISH_MARKERS.test(point)) return false;
-  return true;
+  if (language === 'english') {
+    if (/[\u0900-\u097F]/.test(point)) return false;
+    if (HINGLISH_MARKERS.test(point)) return false;
+    return true;
+  }
+  // Hinglish selected but Teacher says came back full English
+  // (live page 3). Long dialogue must carry real Hindi: Devanagari
+  // or enough Roman-Hindi function words. Short points exempt.
+  const m = String(point).match(/Teacher says:?\s*"?([\s\S]*?)(?=\nStudents response:|\nImportant facts|\nTeacher asks:|$)/i);
+  const dialogue = (m ? m[1] : String(point)).trim();
+  if (dialogue.length < 140) return true;
+  const devanagari = (dialogue.match(/[\u0900-\u097F]/g) || []).length;
+  if (devanagari >= 20) return true;
+  const words = dialogue.toLowerCase().match(/[a-z]+/g) || [];
+  const hindi = words.filter((w) => HINDI_WORDS.has(w)).length;
+  return hindi >= 8 && hindi / Math.max(words.length, 1) >= 0.08;
 }
 
 const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|science|mathematics|social science)\s+(class|chapter|lesson|subject)\b|\b(SSC|Railway|UPSC|CHSL|CGL|board exam|competitive exam)\b/i;
@@ -106,6 +137,9 @@ const INVENTED_LABELS = /\b(class|grade|standard)\s*\d+\b|\b(geography|history|s
  * garbled years). Numbers <= 10 are allowed (option counts, pauses);
  * every larger number must appear in the slide text or title. */
 export function validatePointFacts(point, slideText, title = '', page = 0) {
+  if (CREDIT_RE.test(point)) return false;
+  if (PERSONALITY_CLAIM.test(point) && !PERSONALITY_CLAIM.test(slideText || '')) return false;
+  if (page > 1 && GREETING_RE.test(point)) return false;
   const source = `${title} ${slideText || ''}`;
   const label = point.match(INVENTED_LABELS);
   if (label && !source.toLowerCase().includes(label[0].toLowerCase().replace(/\s+/g, ' '))) {
@@ -277,9 +311,10 @@ export function batchSlides(slides) {
  * onProgress({done,total,updates:[{index,point}]}) fires as batches
  * land so the client can show AI points progressively.
  */
-export async function generateAiLecturePlan({ slides, language = 'hinglish', title = '', env = process.env, fetchFn = fetch, log = console, onProgress = null, concurrency = CONCURRENCY }) {
+export async function generateAiLecturePlan({ slides: rawSlides, language = 'hinglish', title = '', env = process.env, fetchFn = fetch, log = console, onProgress = null, concurrency = CONCURRENCY }) {
   const providers = lectureAiProviders(env);
   if (!providers.length) return null;
+  const slides = rawSlides.map((s) => ({ ...s, text: stripSlideCredits(s?.text) }));
   const lang = language === 'english' ? 'english' : 'hinglish';
   const total = slides.length;
   const points = new Array(total).fill(null);

@@ -44,3 +44,25 @@ assert(last.filter((l) => l.startsWith('Expected answer:')).length >= 3, 'assemb
 assert(!script.points.join('\n').includes('Target audience'), 'no target audience line');
 console.log('PASS assembleClassroomParts normalizes AI segments');
 console.log('CARDS PASS all');
+
+// Page2/3 exact: topic not NUMBERS, no credits, title not (1980), no greeting repeat
+{
+  const { buildClassroomScript, readableLines } = await import('/tmp/lecturePlan-test.mjs');
+  const slides = [
+    { page: 1, lines: ['Indus Valley Civilisation', 'Samay: 3300-1300 BCE', 'Kshetrafal: 12.5 lakh sq km'] },
+    { page: 2, lines: ['Numbers: 2600-1900', 'Avantiputra | Wikimedia Commons | Creative Commons CC BY-SA copyright', 'मानचित्र'] },
+    { page: 3, lines: ['(1980)', 'Numbers: 2600-1900', 'परिपक्व काल के प्रमुख स्थल'] },
+  ];
+  assert(!/Avantiputra|Wikimedia|Creative/i.test(readableLines(slides[1].lines).join(' ')), 'payload credits stripped');
+  const script = buildClassroomScript(slides, 'hinglish', '01-indus.pdf');
+  const all = script.points.join('\n');
+  console.log(script.points[1].split('\n').slice(0,3).join('\n'));
+  console.log(script.points[2].split('\n').slice(0,3).join('\n'));
+  assert(script.points[1].includes('PART 2 — Paripakva Kaal (Mature Period) — 2600–1900 BCE'), 'page2 topic mature period');
+  assert(!/PART 2 — NUMBERS/i.test(all) && !/Avantiputra|Wikimedia|Creative Commons|copyright/i.test(all), 'no NUMBERS topic / credits');
+  assert(script.points[1].includes('2600–1900 BCE'), 'page2 speaks mature period');
+  assert(!script.points[2].includes('(1980)'), 'page3 title garble gone');
+  assert(!/Namaste|Welcome|Good morning/i.test(script.points.slice(1).join('\n')), 'no greeting repeat pages 2-3');
+  console.log('PASS page2/3 script: mature-period topic, credits gone, (1980) gone, greeting page1 only');
+}
+console.log('PAGE23 PASS all');

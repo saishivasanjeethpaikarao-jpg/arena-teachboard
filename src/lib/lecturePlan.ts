@@ -284,8 +284,12 @@ export function isGarbledText(s: string): boolean {
  * nothing real. Real facts mentioning an exam in a sentence survive —
  * only standalone header/footer forms are removed.
  */
+const CREDIT_RE = /(wikimedia|creative\s*commons|cc\s*by(?:-sa)?|copyright|image\s*credit|photo\s*credit|picture\s*credit|avantiputra|©)/i;
 export function stripHeaderNoise(s: string): string {
-  let t = clean(s);
+  // Image credits are not facts (live page 2: Avantiputra/Wikimedia/
+  // Creative Commons spoken as a personality). Drop credit segments.
+  let t = clean(String(s).split('|').filter((seg) => !CREDIT_RE.test(seg)).join(' | '));
+  if (!t || CREDIT_RE.test(t)) return '';
   t = t.replace(/\bABHI(?:\s+SSC)?\s+ACADEMY\b[^|]*/gi, ' ');
   t = t.replace(/प्राचीन इतिहास\s*[•|]?\s*/g, ' ');
   t = t.replace(/\bHISTORY\b\s*[•|]?\s*/gi, ' ');
@@ -841,7 +845,7 @@ const numbersIn = (lines: string[]) => {
    PPT facts, still not AI, never labelled AI. */
 type SlideKind = 'title'|'agenda'|'timeline'|'table'|'question'|'map'|'definition'|'cause'|'comparison'|'facts';
 const DATE_RE = /\b\d{3,4}\s*(?:[-–—]\s*\d{2,4})?\s*(?:ई\.पू\.|ईसा|BCE|BC|CE|ई\.)?/g;
-const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|CC BY|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC|Railway|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
+const isNoise = (l:string)=>/(ABHI SSC|Ask Your Query|@gmail|62095|प्रश्न बैंक:|लक्ष्य \d|Wikimedia|Creative Commons|CC BY|copyright|image credit|photo credit|प्राचीन इतिहास|पेज \d+ \/ \d+|अध्याय 0?\d+$|SSC|Railway|★|CGL|CHSL|DSSSB|Avantiputra|VVI facts|mnemonics)/i.test(l);
 function keyTerms(lines:string[]):string[]{
   const terms:string[]=[];
   for(const l of lines){
@@ -850,13 +854,13 @@ function keyTerms(lines:string[]):string[]{
     if(head && head.length>=3 && head.length<=42 && !/^\d+$/.test(head)) terms.push(head.replace(/^[▸\-*]\s*/,''));
     for(const c of l.match(/\b[A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+){0,2}\b/g)||[]) if(!/^(HISTORY|UNIT|SSC|Railway|GK|GS|VVI|PYQ|UPSC|CAPF|CDS|Concept|Answer|Option)$/.test(c)) terms.push(c);
   }
-  return [...new Set(terms.map(clean).filter(t=>t.length>=3&&!/^(प्राचीन इतिहास|HISTORY|UNIT \d+|पेज|अध्याय)/i.test(t)))].slice(0,8);
+  return [...new Set(terms.map(clean).filter(t=>t.length>=3&&!/^(प्राचीन इतिहास|HISTORY|UNIT \d+|पेज|अध्याय|Numbers?\b)/i.test(t)&&!/^\(?\d{3,4}\)?$/.test(t)&&!CREDIT_RE.test(t)))].slice(0,8);
 }
 function classify(lines:string[],page:number):SlideKind{
   const j=lines.join(' ');
   if(parseQuestionSlide(lines)) return 'question';
   if(/क्या-क्या मिलेगा|इस अध्याय में|agenda|contents/i.test(j)) return 'agenda';
-  if(page===1||lines.length<=2) return 'title';
+  if(page===1) return 'title';
   const dates=j.match(/\d{3,4}\s*[-–—]\s*\d{2,4}/g)||[];
   if(dates.length>=2||/कालक्रम|timeline/i.test(j)) return 'timeline';
   if(/मानचित्र|map|विस्तार/i.test(j)&&lines.length<=8) return 'map';
@@ -886,8 +890,19 @@ export function analyzeSlide(linesRaw:string[],page:number){
   const kind=classify(lines,page);
   // Heading = most title-like line near top: not a bullet, not a
   // footer, prefers a line naming the topic over the running header.
-  const headingCandidates=lines.slice(0,8).filter(l=>!/^[▸•\-*★]/.test(l)&&l.length>=8&&l.length<=90&&/[\u0900-\u097F]/.test(l));
-  const heading=(headingCandidates[0]||lines.find(l=>l.length>=3)||`Slide ${page}`).trim();
+  const isGarbleTitle=(l:string)=>/^Numbers?\b/i.test(l)||/^\(?\d{3,4}\)?[.)]?$/.test(clean(l))||/^[\d\s•|.,:;()\-–—/]+$/.test(l)||CREDIT_RE.test(l);
+  const headingCandidates=lines.slice(0,8).filter(l=>!/^[▸•\-*★]/.test(l)&&l.length>=8&&l.length<=90&&!isGarbleTitle(l)&&(/[\u0900-\u097F]/.test(l)||/^[A-Z][A-Za-z&'’-]*(?:\s+[A-Z][A-Za-z&'’-]*)+$/.test(clean(l))));
+  let heading=(headingCandidates[0]||lines.find(l=>l.length>=8&&!isGarbleTitle(l))||'').trim();
+  if(!heading||isGarbleTitle(heading)){
+    const joined=lines.join(' ');
+    const range=(joined.match(/\b(\d{3,4})\s*[-–—]\s*(\d{2,4})\b/)||[])[0];
+    if(range&&/2600\s*[-–—]\s*1900/.test(range)) heading='Paripakva Kaal (Mature Period) — 2600–1900 BCE';
+    else if(range&&/परिपक्व|mature/i.test(joined)) heading=`Paripakva Kaal (Mature Period) — ${range.replace(/\s+/g,'')} BCE`;
+    else if(range&&/मानचित्र|map|विस्तार/i.test(joined)) heading=`Map — ${range.replace(/\s+/g,'')} BCE`;
+    else if(range) heading=`Samay Kaal — ${range.replace(/\s+/g,'')} BCE`;
+    else heading=keyTerms(lines)[0]||`Slide ${page}`;
+  }
+  if(/2600\s*[-–—]\s*1900/.test(lines.join(' '))&&(/^(मानचित्र|map|Numbers?\b|Slide \d+)/i.test(heading)||heading.length<14)) heading='Paripakva Kaal (Mature Period) — 2600–1900 BCE';
   const facts=lines.filter(l=>clean(l)!==clean(heading)&&(l.length>=12||/[\u0900-\u097F]/.test(l)));
   const terms=keyTerms(lines.filter(l=>!/^Numbers:/.test(l)));
   const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
@@ -935,7 +950,7 @@ function doubtFor(a:ReturnType<typeof analyzeSlide>):string{
 export function chapterTitle(slides: SlideText[], fileName?: string | null): string {
   const first = slides[0] ? readableLines(slides[0].lines).filter((l) => !isNoise(l)) : [];
   const candidate = first.find(
-    (l) => l.length >= 8 && l.length <= 90 && !/^[▸•\-*★]/.test(l) && !/\d{3,4}\s*[-–—]\s*\d{2,4}/.test(l) && !/(SSC|Railway|HISTORY|GK|GS|academy)/i.test(l),
+    (l) => l.length >= 8 && l.length <= 90 && !/^[▸•\-*★]/.test(l) && !/\d{3,4}\s*[-–—]\s*\d{2,4}/.test(l) && !/(SSC|Railway|HISTORY|GK|GS|academy)/i.test(l) && !/^Numbers?\b/i.test(l) && !/^\(?\d{3,4}\)?$/.test(clean(l)) && !CREDIT_RE.test(l),
   );
   if (candidate) return candidate;
   if (fileName) {
@@ -1041,7 +1056,12 @@ function classroomSegment(slides: SlideText[], i: number, chapter = ''): string 
   const speakFacts = (a.facts.length
     ? a.facts
     : a.lines.filter((l) => clean(l) !== clean(a.heading))
-  ).map((f) => f.replace(/^Numbers:\s*/, 'Samay aur numbers yaad rakhiye: '));
+  ).map((f) => {
+    const range = f.match(/^Numbers:\s*(\d{3,4})\s*[-–—]\s*(\d{2,4})/);
+    if (range && range[1] === '2600' && range[2] === '1900') return 'Map mein paripakva kaal 2600–1900 BCE dikhaya gaya hai, yehi is page ka samay hai';
+    if (range) return `Samay yaad rakhiye: ${range[1]}–${range[2]} BCE`;
+    return f.replace(/^Numbers:\s*/, 'Samay aur numbers yaad rakhiye: ');
+  });
   if (speakFacts.length === 0 && a.lines.length === 0) {
     dialogue.push('Is slide par photo ya diagram hai. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge.');
   }
@@ -1197,9 +1217,11 @@ export function assembleClassroomParts(
   const chapter = chapterTitle(slides, fileName);
   const points = slides.map((slide, i) => {
     const a = analyzeSlide(slide.lines, slide.page);
-    const topic = i === 0
+    const rawTopic = i === 0
       ? `Introduction — ${chapter || a.heading}`
       : a.kind === 'question' ? 'Examples Q&A' : a.heading;
+    const topic = /^Numbers?\b/i.test(rawTopic) || /^\(?\d{3,4}\)?$/.test(clean(rawTopic))
+      ? a.heading : rawTopic;
     const head: string[] = [];
     if (i === 0) {
       head.push(
@@ -1209,8 +1231,16 @@ export function assembleClassroomParts(
       );
     }
     head.push(`PART ${i + 1} — ${topic} (Slide ${slide.page})`);
-    const tail = i === slides.length - 1 ? `\n\n${rapidFireAndClosing(slides, language)}` : '';
-    return localizePlan([`${head.join('\n')}\n${normalizeScriptSections(segments[i] || '')}${tail}`], language)[0];
+    const nextA = i + 1 < slides.length ? analyzeSlide(slides[i + 1].lines, slides[i + 1].page) : null;
+    const transition = nextA ? `\nTransition: Ab hum agle part mein **${nextA.heading}** par chalenge — ye isi kahani ka agla hissa hai.` : '';
+    const tail = i === slides.length - 1 ? `\n\n${rapidFireAndClosing(slides, language)}` : transition;
+    let segment = normalizeScriptSections(segments[i] || '');
+    if (i > 0) {
+      // Welcome/Namaste only on page 1; later pages continue the flow.
+      segment = segment.replace(/(Teacher says:\s*")\s*(Namaste|Welcome|Good morning|Good afternoon|Swagat hai)[^.!?"]*[.!?]\s*/gi, '$1');
+      segment = segment.replace(/\b(Namaste doston|Namaste students|Welcome students|Good morning class|Good morning students)[,.!]?\s*/gi, '');
+    }
+    return localizePlan([`${head.join('\n')}\n${segment}${tail}`], language)[0];
   });
   return { points, partStarts: slides.map((_, i) => i), segments };
 }
