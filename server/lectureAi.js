@@ -26,10 +26,10 @@ export function lectureAiProviders(env = process.env) {
   return providers;
 }
 
-const SYSTEM = (n) =>
-  `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order. Each point is a multi-line word-by-word speakable script in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms. Understand slide type (title, agenda, timeline, table, question, map, definition, cause-effect, comparison) and connect previous and next slide context into one chapter story arc. Structure: hook from the slide's actual most important fact (never generic), [Rukiye] pause cue, short kahani covering EVERY fact on that slide only, memory hook built from actual names/dates as a chain, exam trap from confusable dates/names/numbers on the slide, student doubt question about the likely confusion, recap with key names, transition naming the next slide. Mark 2-3 emphasis words per slide with **word**. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark the most confusable option. NEVER invent facts, examples, dates or names not in slide text. Each point under 1800 characters.`;
+const SYSTEM = (n, language = 'hinglish') =>
+  `You write a PRO teacher lecture script with real understanding of the chapter. Return JSON only: {"points":["..."]}. Exactly ${n} points, one per slide in order. Each point is a multi-line word-by-word speakable script ${language === 'english' ? 'in simple ENGLISH ONLY (translate the teaching script into English; keep proper names, dates and numbers exact; do not use Hindi or Hinglish words)' : 'in simple Hindi (Roman or Devanagari matching slide) mixed with slide terms (Hinglish)'}. Understand slide type (title, agenda, timeline, table, question, map, definition, cause-effect, comparison) and connect previous and next slide context into one chapter story arc. Structure: hook from the slide's actual most important fact (never generic), [Pause] cue in the chosen language, short kahani covering EVERY fact on that slide only, memory hook built from actual names/dates as a chain, exam trap from confusable dates/names/numbers on the slide, student doubt question about the likely confusion, recap with key names, transition naming the next slide. Mark 2-3 emphasis words per slide with **word**. Question slides: question, all four options, correct answer ONLY if slide gives it else say answer not given in PPT never guess, explanation for all four options only from chapter facts, mark the most confusable option. NEVER invent facts, examples, dates or names not in slide text. Each point under 1800 characters.`;
 
-async function callProvider(provider, slideText, slideCount, fetchFn) {
+async function callProvider(provider, slideText, slideCount, fetchFn, language) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 45000);
   try {
@@ -43,7 +43,7 @@ async function callProvider(provider, slideText, slideCount, fetchFn) {
         max_tokens: Math.min(16000, Math.max(800, slideCount * 450)),
         response_format: { type: 'json_object' },
         messages: [
-          { role: 'system', content: SYSTEM(slideCount) },
+          { role: 'system', content: SYSTEM(slideCount, language) },
           { role: 'user', content: slideText },
         ],
       }),
@@ -64,7 +64,7 @@ async function callProvider(provider, slideText, slideCount, fetchFn) {
 }
 
 /** Try Groq, then Nvidia NIM, then legacy. Returns {points, provider} or null. */
-export async function generateAiLecturePlan({ slides, env = process.env, fetchFn = fetch }) {
+export async function generateAiLecturePlan({ slides, language = 'hinglish', env = process.env, fetchFn = fetch }) {
   const providers = lectureAiProviders(env);
   if (!providers.length) return null;
   const slideText = slides
@@ -74,7 +74,7 @@ export async function generateAiLecturePlan({ slides, env = process.env, fetchFn
   let lastError = null;
   for (const provider of providers) {
     try {
-      const points = await callProvider(provider, slideText, slides.length, fetchFn);
+      const points = await callProvider(provider, slideText, slides.length, fetchFn, language === 'english' ? 'english' : 'hinglish');
       return { points, provider: provider.name, model: provider.model };
     } catch (err) {
       lastError = err; // fall through to next provider

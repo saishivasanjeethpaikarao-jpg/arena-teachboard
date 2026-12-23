@@ -1,5 +1,7 @@
 import type { PDFDocProxy } from './pdfRenderer';
 
+export type LectureLanguage = 'hinglish' | 'english';
+
 export interface SlideText {
   page: number;
   lines: string[];
@@ -353,12 +355,12 @@ export function buildSlideTextPlan(slides: SlideText[]): string[] {
  * Returns null when AI is not configured on the server, so the caller
  * falls back to the honestly-labelled slide-text plan.
  */
-export async function requestAiLecturePlan(slides: SlideText[]): Promise<string[] | null> {
+export async function requestAiLecturePlan(slides: SlideText[], language: LectureLanguage = 'hinglish'): Promise<string[] | null> {
   const payload = slides.map((s) => ({ page: s.page, text: s.lines.join('\n').slice(0, 900) }));
   const res = await fetch('/api/lecture-plan', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ slides: payload }),
+    body: JSON.stringify({ slides: payload, language }),
   });
   if (res.status === 501) return null; // AI not configured on server
   if (!res.ok) throw new Error(`Lecture plan request failed (${res.status})`);
@@ -385,6 +387,111 @@ export function parsePlanText(text: string): string[] {
     .map((line) => sanitizeCueText(line.replace(/^\s*(?:[-*•]|\d+[.)])\s*/, '')))
     .filter(Boolean);
 }
+
+
+/**
+ * Language layer (23 Dec 2026): Hinglish is the original script voice;
+ * English mode translates ONLY the teaching template around the PPT
+ * facts (hook, connectors, pause cues, trap, doubt, recap, question
+ * framing). PPT fact lines themselves are never rewritten, translated
+ * or invented by this layer — with an AI key, the server prompt asks
+ * the model for the full script in the chosen language instead.
+ */
+const ENGLISH_TEMPLATE: [RegExp, string][] = [
+  [/— Kahani:/g, '— Story:'],
+  [/— Sawaal:/g, '— Question:'],
+  [/🎯 Sawaal hook:/g, '🎯 Question hook:'],
+  [/\[Rukiye — students ko sochne ka time dijiye, phir jawab boliye\]/g, '[Pause — give students time to think, then say the answer]'],
+  [/\[Rukiye 3 second — pehle students ko khud sochne dijiye\]/g, '[Pause for 3 seconds — let students think first]'],
+  [/\[Rukiye 3 second — students ko sochne dijiye, phir kahani shuru kijiye\]/g, '[Pause for 3 seconds — let students think, then start the story]'],
+  [/\[Rukiye — jawab ka wait kijiye\]/g, '[Pause — wait for the answer]'],
+  [/Sahi jawab PPT mein diya hai:/g, 'The correct answer given in the PPT is:'],
+  [/PPT mein is sawaal ka jawab nahi diya gaya hai\. Jawab khud confirm karke boliye, guess mat kijiye\./g, 'The PPT does not give the answer to this question. Confirm the answer yourself before saying it; do not guess.'],
+  [/Chaaron options samjhaiye:/g, 'Explain all four options:'],
+  [/(Option [A-D]) sahi hai, kyunki PPT mein jawab yahi diya hai —/g, '$1 is correct, because this is the answer given in the PPT —'],
+  [/(Option [A-D]) ke baare mein PPT mein ye hai:/g, 'About $1, the PPT says this:'],
+  [/Ye diye gaye jawab se match nahi karta, isliye ye sahi jawab nahi hai\./g, 'This does not match the given answer, so it is not the correct answer.'],
+  [/Ye PPT ke diye gaye jawab se match nahi karta, isliye ye sahi jawab nahi hai\./g, 'This does not match the answer given in the PPT, so it is not the correct answer.'],
+  [/PPT mein iske baare mein aur kuch nahi diya hai\./g, 'The PPT gives nothing more about this.'],
+  [/(Option [A-D]) hai —/g, '$1 is —'],
+  [/Aakhri baar yaad karwa dijiye: sahi jawab hai —/g, 'Remind them one last time: the correct answer is —'],
+  [/Boliye: Chaliye, ab hum baat karte hain —/g, 'Say: Let us now talk about —'],
+  [/^Boliye:/gm, 'Say:'],
+  [/Is slide par photo ya diagram hai\. Students ko pehle photo dhyaan se dekhne ko boliye, phir usi par baat kijiye\./g, 'This slide has a photo or diagram. First ask students to look at it carefully, then talk about it.'],
+  [/Isi baat ko simple shabdon mein samjhaiye, phir students se ek chhota sawaal poochhiye\./g, 'Explain this in simple words, then ask students one small question.'],
+  [/Toh students, yaad rakhiye —/g, 'So students, remember —'],
+  [/Is slide ki saari baatein yahi thi\./g, 'That covers everything on this slide.'],
+  [/Pehli baat ye hai ki/g, 'The first point is that'],
+  [/Phir ye bhi yaad rakhiye ki/g, 'Then also remember that'],
+  [/Iske baad ye baat aati hai ki/g, 'After this comes the point that'],
+  [/Aur ek important baat ye hai ki/g, 'And one important point is that'],
+  [/Saath mein ye bhi hai ki/g, 'Along with this, there is also this:'],
+  [/Phir aage ye hai ki/g, 'Then, moving ahead:'],
+  [/Yahi wajah samjhiye —/g, 'Understand the reason here —'],
+  [/Samay par dhyaan dijiye —/g, 'Pay attention to the time period —'],
+  [/Sabse khaas baat ye hai —/g, 'The most special point is —'],
+  [/Naam ka matlab samjhiye —/g, 'Understand the meaning of the name —'],
+  [/Ye negative point exam mein aata hai —/g, 'This negative point comes in exams —'],
+  [/Jagah se jod kar yaad kijiye —/g, 'Remember this by connecting it to the place —'],
+  // Hooks
+  [/Students, aaj ka chapter hai/g, "Students, today's chapter is"],
+  [/Samay yaad rakhiye —/g, 'Remember the time period —'],
+  [/Class ke end tak aap iske sabse important exam points ek line mein bol payenge\./g, 'By the end of class you will be able to say its most important exam points in one line.'],
+  [/Pehle poora map samajh lijiye — is chapter mein hum/g, 'First understand the full map — in this chapter we will cover'],
+  [/ek-ek karke cover karenge, taaki koi fact miss na ho\./g, 'one by one, so that no fact is missed.'],
+  [/Samay ki line par dhyaan dijiye —/g, 'Look at the timeline —'],
+  [/Kaun sa kaal pehle aaya, yahi is slide ka exam sawaal hai\./g, 'Which period came first — that is the exam question from this slide.'],
+  [/Ek record wali baat se shuru karte hain —/g, 'Let us start with a record point —'],
+  [/Naam se shuru karte hain —/g, 'Let us start with the name —'],
+  [/Sirf kya hua ye nahi, \*\*kyun hua\*\* ye samajhna hai —/g, 'We must understand not only what happened, but **why it happened** —'],
+  [/ke peeche ka kaaran dhyaan se suniye\./g, '— listen carefully to the reason behind it.'],
+  [/Ye table poore chapter ki chaabi hai —/g, 'This table is the key to the whole chapter —'],
+  [/ko unki khaas baat se jod kar yaad karna hai\./g, '— remember each one by connecting it to its special point.'],
+  [/Map par jagah dekhiye —/g, 'Look at the place on the map —'],
+  [/kahan hai, yahi pehchan exam mein kaam aayegi\./g, '— where it is; this identification will help in the exam.'],
+  [/mein woh ek baat kaun si hai jo exam mein seedha poochhi ja sakti hai\? Dhyaan se suniye\./g, '— what is the one point that can be asked directly in the exam? Listen carefully.'],
+  // Previous-slide connection
+  [/Pichhli slide mein humne \*\*(.+?)\*\* dekha tha\. Ab usi kahani ko aage badha kar \*\*(.+?)\*\* samajhte hain\./g, 'In the previous slide we saw **$1**. Now, taking that same story forward, let us understand **$2**.'],
+  // Memory / trap / doubt / recap / transition
+  [/🧠 Memory hook: Chain yaad rakhiye —/g, '🧠 Memory hook: Remember this chain —'],
+  [/Students se ye chain ek saath bulwaiye\./g, 'Make students say this chain together.'],
+  [/⚠️ Exam trap: Ye samay aapas mein confuse hote hain —/g, '⚠️ Exam trap: These time periods get confused with each other —'],
+  [/Har date ko uske kaal ke saath jod kar boliye, alag-alag mat ratiye\./g, 'Say each date connected to its period; do not memorise them separately.'],
+  [/⚠️ Exam trap: Milte-julte naam confuse karte hain —/g, '⚠️ Exam trap: Similar names cause confusion —'],
+  [/Har naam ke saath uski ek khaas pehchan jod dijiye\./g, 'Connect each name with its one special identity.'],
+  [/⚠️ Exam trap: Numbers dhyaan se —/g, '⚠️ Exam trap: Careful with the numbers —'],
+  [/Kaun sa number kis cheez ka hai, ye alag-alag boliye\./g, 'Say clearly which number belongs to what.'],
+  [/⚠️ Exam trap: Negative point yaad rakhiye —/g, '⚠️ Exam trap: Remember the negative point —'],
+  [/Exam mein yahi ulta karke poochha jata hai\./g, 'In exams this is asked in reverse.'],
+  [/ko uski khaas pehchan se jodiye, sirf naam ratne se option mein confusion hoga\./g, '— connect it with its special identity; only memorising the name will cause confusion in the options.'],
+  [/❓ Student doubt check: Poochhiye —/g, '❓ Student doubt check: Ask —'],
+  [/Chapter ke kaun se hisse mein sabse zyada sawaal aayenge, ye clear hua\?/g, 'Is it clear which part of the chapter will bring the most questions?'],
+  [/Kaun sa kaal pehle aaya aur kaun sa baad mein — koi confusion hai\?/g, 'Which period came first and which later — any confusion?'],
+  [/Kaun si jagah kis khaas baat ke liye mashhoor hai — koi do naam mix ho rahe hain\?/g, 'Which place is famous for which special point — are any two names getting mixed up?'],
+  [/Kaaran aur parinaam alag-alag samajh aaya, ya dono mix ho rahe hain\?/g, 'Did you understand cause and result separately, or are they getting mixed up?'],
+  [/Map par chaaron dishaon ke sthal clear hue\?/g, 'Are the places in all four directions clear on the map?'],
+  [/ki sabse important baat kya thi — ek student bol kar bataye\?/g, '— what was its most important point? One student, say it out loud.'],
+  [/mein yaad rakhna hai —/g, '— remember this:'],
+  [/, samay /g, ', time period '],
+  [/➡️ Transition: Chapter ki shuruaat ho gayi hai\. Ab agli slide mein/g, '➡️ Transition: The chapter has begun. In the next slide we will see'],
+  [/➡️ Transition: Ab agli slide mein/g, '➡️ Transition: In the next slide we will see'],
+  [/➡️ Transition: Ab aage/g, '➡️ Transition: Now we move ahead to'],
+  [/dekhenge — ye isi kahani ka agla hissa hai\./g, '— this is the next part of the same story.'],
+  [/\s+par chalte hain\./g, '.'],
+  [/🏁 Closing: Aaj ki class yahi khatm karte hain\. Students ke sawaal lijiye, phir ek line mein poora recap boliye\./g, "🏁 Closing: We end today's class here. Take students' questions, then give the full recap in one line."],
+  [/🏁 Closing: Sawaal ke saath chapter ka recap karke class khatm kijiye\./g, '🏁 Closing: End the class with a recap of the chapter along with the question.'],
+  [/⚠️ Sabse confusing option hai/g, '⚠️ The most confusing option is'],
+  [/— kyunki chapter mein iska zikr aata hai, lekin sawaal ka jawab wahi hoga jo PPT mein diya hai\./g, '— because it is mentioned in the chapter, but the answer will be the one given in the PPT.'],
+  [/⚠️ Exam trap: Option padhte samay har option ko chapter ke fact se milaiye, pehle dikhne wale option par mat rukiye\./g, '⚠️ Exam trap: While reading the options, match each option with the chapter fact; do not stop at the first option you see.'],
+];
+
+export function localizePlan(points: string[], language: LectureLanguage): string[] {
+  if (language !== 'english') return points;
+  return points.map((point) =>
+    ENGLISH_TEMPLATE.reduce((text, [pattern, replacement]) => text.replace(pattern, replacement), point),
+  );
+}
+
 
 /* ------------------------------------------------------------------ */
 /* Story script (Abhishek Sir, 22 Dec 2026): short kahani converted   */
@@ -471,8 +578,8 @@ const asSentence = (s: string) => {
  * nothing new added. Question slides get question, answer (only if
  * the PPT gives it) and a short explanation for all four options.
  */
-export function buildStoryScriptPlan(slides: SlideText[]): string[] {
-  return slides.map(({ page, lines: rawLines }) => {
+export function buildStoryScriptPlan(slides: SlideText[], language: LectureLanguage = 'hinglish'): string[] {
+  return localizePlan(slides.map(({ page, lines: rawLines }) => {
     const lines = readableLines(rawLines);
     if (lines.length === 0) {
       return `Slide ${page} — Kahani:\nIs slide par photo ya diagram hai. Students ko pehle photo dhyaan se dekhne ko boliye, phir usi par baat kijiye.`;
@@ -527,7 +634,7 @@ export function buildStoryScriptPlan(slides: SlideText[]): string[] {
       out.push(`Toh students, yaad rakhiye — ${asSentence(heading)} Is slide ki saari baatein yahi thi.`);
     }
     return out.join('\n');
-  });
+  }), language);
 }
 
 
@@ -640,13 +747,13 @@ function doubtFor(a:ReturnType<typeof analyzeSlide>):string{
     :`${a.terms[0]||a.heading} ki sabse important baat kya thi — ek student bol kar bataye?`;
   return `❓ Student doubt check: Poochhiye — "${q}" [Rukiye — jawab ka wait kijiye]`;
 }
-export function buildProLecturePlan(slides: SlideText[]): string[] {
+export function buildProLecturePlan(slides: SlideText[], language: LectureLanguage = 'hinglish'): string[] {
   const analyses=slides.map(s=>analyzeSlide(s.lines,s.page));
   const chapter=analyses[0]?.heading||'';
-  return slides.map(({page},i)=>{
+  return localizePlan(slides.map(({page},i)=>{
     const a=analyses[i]; const prev=analyses[i-1]; const next=analyses[i+1];
     if(a.kind==='question'){
-      const story=buildStoryScriptPlan([slides[i]])[0];
+      const story=buildStoryScriptPlan([slides[i]], language)[0];
       const q=parseQuestionSlide(a.lines);
       const confusable=q?.options.find(o=>q.answer&&!q.answer.toUpperCase().startsWith(o.label+'.')&&factsMentioning(o.text,slides.filter(s=>s.page!==page).flatMap(s=>readableLines(s.lines))).length);
       return [hookFor({...a,kind:'facts'}).replace('🎯 Hook:','🎯 Sawaal hook:'),'[Rukiye 3 second — pehle students ko khud sochne dijiye]',story,
@@ -668,5 +775,5 @@ export function buildProLecturePlan(slides: SlideText[]): string[] {
     out.push(`Recap: **${a.heading}** mein yaad rakhna hai — ${a.terms.slice(0,3).join(', ')||a.heading}${a.dates[0]?`, samay ${a.dates[0]}`:''}.`);
     out.push(next?`➡️ Transition: ${chapter&&i===0?'Chapter ki shuruaat ho gayi hai. ':''}Ab agli slide mein **${next.heading}** dekhenge — ye isi kahani ka agla hissa hai.`:'🏁 Closing: Aaj ki class yahi khatm karte hain. Students ke sawaal lijiye, phir ek line mein poora recap boliye.');
     return out.join('\n');
-  });
+  }), language);
 }

@@ -336,7 +336,7 @@ app.get('/api/analytics/summary', (req, res) => {
 
 // Health check
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, version: '2.19.0', activeRooms: rooms.size });
+  res.json({ ok: true, version: '2.20.0', activeRooms: rooms.size });
 });
 
 // Optional AI lecture plan. The API key lives ONLY in server env
@@ -360,16 +360,17 @@ app.post('/api/lecture-plan', lecturePlanLimiter, asyncHandler(async (req, res) 
   }
   const slides = Array.isArray(req.body?.slides) ? req.body.slides.slice(0, 120) : [];
   if (slides.length === 0) return res.status(400).json({ error: 'No slide text supplied' });
+  const language = req.body?.language === 'english' ? 'english' : 'hinglish';
   const slideText = slides.map((s) => `${Number(s?.page) || '?'}:${String(s?.text || '').slice(0, 900)}`).join('\n');
   const { createHash } = await import('node:crypto');
-  const cacheKey = createHash('sha256').update(slideText).digest('hex');
+  const cacheKey = createHash('sha256').update(`${language}\n${slideText}`).digest('hex');
   const cached = lecturePlanCache.get(cacheKey);
   if (cached && Date.now() - cached.at < 24 * 3600 * 1000) {
     return res.json({ points: cached.points, source: 'ai', provider: cached.provider, cached: true });
   }
   try {
     // Groq primary, Nvidia NIM fallback (server env keys only).
-    const result = await generateAiLecturePlan({ slides });
+    const result = await generateAiLecturePlan({ slides, language });
     if (!result) return res.status(501).json({ error: 'AI lecture plan is not configured on the server', code: 'AI_NOT_CONFIGURED' });
     lecturePlanCache.set(cacheKey, { points: result.points, provider: result.provider, at: Date.now() });
     return res.json({ points: result.points, source: 'ai', provider: result.provider });

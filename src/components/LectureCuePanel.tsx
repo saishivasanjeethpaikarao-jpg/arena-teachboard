@@ -18,6 +18,7 @@ import {
   LECTURE_PLAN_MAX_SLIDES,
   parsePlanText,
   sanitizeCueText,
+  type LectureLanguage,
 } from '../lib/lecturePlan';
 
 type PlanSource = 'ai' | 'auto' | 'manual' | 'none';
@@ -33,6 +34,10 @@ interface StoredCue {
   /** 2 = story script format; older auto plans regenerate. */
   planVersion?: number;
   fontScale?: number;
+  /** Script language: Hinglish (default, Sir) or English only. */
+  language?: LectureLanguage;
+  /** Language the stored auto/AI points were generated in. */
+  planLanguage?: LectureLanguage;
 }
 
 interface LectureCuePanelProps {
@@ -60,6 +65,7 @@ function loadStored(code: string): StoredCue {
     fileKey: '',
     followSlide: true,
     fontScale: 1,
+    language: 'hinglish',
   };
   try {
     const raw = localStorage.getItem(storageKey(code));
@@ -81,6 +87,8 @@ function loadStored(code: string): StoredCue {
       clearedForFileKey: typeof parsed.clearedForFileKey === 'string' ? parsed.clearedForFileKey : undefined,
       planVersion: typeof parsed.planVersion === 'number' ? parsed.planVersion : undefined,
       fontScale: typeof parsed.fontScale === 'number' ? Math.min(1.5, Math.max(0.85, parsed.fontScale)) : 1,
+      language: parsed.language === 'english' ? 'english' : 'hinglish',
+      planLanguage: parsed.planLanguage === 'english' || parsed.planLanguage === 'hinglish' ? parsed.planLanguage : undefined,
     };
   } catch {
     return fallback;
@@ -125,6 +133,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   stateRef.current = state;
 
   const { points, open, source, followSlide } = state;
+  const language: LectureLanguage = state.language === 'english' ? 'english' : 'hinglish';
+  const en = language === 'english';
   const index = Math.min(Math.max(state.index, 0), Math.max(points.length - 1, 0));
 
   // Persist plan + position per room so a refresh never loses it.
@@ -158,11 +168,15 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     }
     const current = stateRef.current;
     if (current.fileKey === fileKey && current.points.length > 0) {
-      // Old-format auto plan: regenerate as story script. Manual/AI plans stay.
-      if (!((current.source === 'auto' || current.source === 'ai') && current.planVersion !== 4)) return;
+      // Old-format auto plan, or language toggle changed: regenerate
+      // auto/AI plans in the chosen language. Manual plans never
+      // regenerate — the toggle then applies to the next PPT.
+      const lang = current.language === 'english' ? 'english' : 'hinglish';
+      if (!((current.source === 'auto' || current.source === 'ai') && (current.planVersion !== 5 || (current.planLanguage ?? 'hinglish') !== lang))) return;
     }
     if (current.clearedForFileKey === fileKey) return; // Sir cleared it on purpose
-    if (generatingForRef.current === fileKey) return;
+    const genKey = `${fileKey}:${language}`;
+    if (generatingForRef.current === genKey) return;
     // Never silently overwrite Sir's own manual plan (e.g. written
     // before opening the PPT): keep it and ask first.
     if (current.source === 'manual' && current.points.length > 0 && confirmedReplaceKey !== fileKey) {
@@ -170,7 +184,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
       setState((st) => ({ ...st, open: true }));
       return;
     }
-    generatingForRef.current = fileKey;
+    generatingForRef.current = genKey;
     let cancelled = false;
     setGenerating(true);
     setGenerationError(false);
@@ -186,12 +200,12 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         let generated: string[] | null = null;
         let generatedSource: PlanSource = 'auto';
         try {
-          generated = await requestAiLecturePlan(slides);
+          generated = await requestAiLecturePlan(slides, language);
           if (generated) generatedSource = 'ai';
         } catch { generated = null; }
-        if (!generated) { generated = buildProLecturePlan(slides); generatedSource = 'auto'; }
+        if (!generated) { generated = buildProLecturePlan(slides, language); generatedSource = 'auto'; }
         if (!generated.length) throw new Error('Empty lecture plan');
-        if (cancelled || generatingForRef.current !== fileKey) return;
+        if (cancelled || generatingForRef.current !== genKey) return;
         setPendingReplaceKey('');
         setState((st) => ({
           ...st,
@@ -199,7 +213,8 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
           index: Math.min(Math.max(currentPage - 1, 0), Math.max((generated as string[]).length - 1, 0)),
           open: true,
           source: generatedSource,
-          planVersion: 4,
+          planVersion: 5,
+          planLanguage: language,
           fileKey,
           clearedForFileKey: undefined,
         }));
@@ -227,7 +242,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     };
     // currentPage intentionally read once at generation time.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pdf, fileKey, retryNonce, confirmedReplaceKey]);
+  }, [pdf, fileKey, retryNonce, confirmedReplaceKey, language]);
 
   // Keep the cue in step with the slide whenever followSlide is on,
   // including manual/edited plans and right after load/refresh/save
@@ -299,12 +314,12 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
     });
 
   const sourceLabel = useMemo(() => {
-    if (generating) return 'Plan ban raha hai…';
-    if (source === 'ai') return 'AI Pro Lecture Plan • PPT facts se';
-    if (source === 'auto') return 'Smart Plan • PPT samajh kar kahani script';
-    if (source === 'manual') return 'Aapka apna plan';
-    return 'Class se pehle plan yahan likhiye';
-  }, [generating, source]);
+    if (generating) return en ? 'Building your plan…' : 'Plan ban raha hai…';
+    if (source === 'ai') return en ? 'AI Pro Lecture Plan • from PPT facts' : 'AI Pro Lecture Plan • PPT facts se';
+    if (source === 'auto') return en ? 'Smart Plan • story script from the PPT' : 'Smart Plan • PPT samajh kar kahani script';
+    if (source === 'manual') return en ? 'Your own plan' : 'Aapka apna plan';
+    return en ? 'Write your plan here before class' : 'Class se pehle plan yahan likhiye';
+  }, [generating, source, en]);
 
   const startEditing = () => {
     setDraft(points.join('\n---\n'));
@@ -382,13 +397,33 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <ListChecks className="h-4 w-4 shrink-0 text-[#7E03FC]" />
             Lecture Plan
             <span className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
-              Sirf aapko dikhega
+              {en ? 'Only you see this' : 'Sirf aapko dikhega'}
             </span>
           </h3>
           <p title={`${sourceLabel}${fileName ? ` • ${fileName}` : ''}`} className={`truncate text-[11px] leading-tight ${presentMode ? 'text-white/70' : 'text-slate-500'}`}>
             {sourceLabel}
             {fileName ? ` • ${fileName}` : ''}
           </p>
+        </div>
+        <div
+          role="group"
+          aria-label="Lecture plan language"
+          className={`flex shrink-0 items-center rounded-full p-0.5 text-[11px] font-bold ${presentMode ? 'bg-white/10' : 'bg-slate-100'}`}
+        >
+          {(['english', 'hinglish'] as LectureLanguage[]).map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              aria-pressed={language === lang}
+              title={lang === 'english' ? 'English only script' : 'Hinglish script'}
+              onClick={() => setState((s) => ({ ...s, language: lang }))}
+              className={`min-h-7 cursor-pointer rounded-full px-2 transition ${
+                language === lang ? 'bg-[#7E03FC] text-white' : presentMode ? 'text-white/70' : 'text-slate-500'
+              }`}
+            >
+              {lang === 'english' ? 'EN' : 'Hinglish'}
+            </button>
+          ))}
         </div>
         <button
           type="button"
@@ -524,14 +559,14 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
         ) : (
           <div aria-live="polite">
             <p title="Is slide ka bolne ka time aur poora plan time" className={`truncate text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
-              Ab ye boliye • {index + 1}/{points.length} <span className="text-violet-600 normal-case">• ⏱ {fmtShortTime(estimateSpeakingSeconds(points[index]))} • poora {fmtShortTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</span>
+              {en ? 'Say this now' : 'Ab ye boliye'} • {index + 1}/{points.length} <span className="text-violet-600 normal-case">• ⏱ {fmtShortTime(estimateSpeakingSeconds(points[index]))} • {en ? 'total' : 'poora'} {fmtShortTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</span>
             </p>
             <div data-testid="lecture-script" className="mt-1.5 font-semibold break-words" style={{ fontSize: `${Math.round((points[index].length > 220 ? 18 : 20) * fontScale)}px`, lineHeight: 1.5 }}>{renderScript(points[index])}</div>
 
             {points[index + 1] && (
               <div className={`mt-3 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>
                 <p className={`text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-violet-500'}`}>
-                  Iske baad
+                  {en ? 'Next up' : 'Iske baad'}
                 </p>
                 <p className="mt-1 line-clamp-2 text-xs leading-relaxed font-semibold break-words whitespace-pre-line">{points[index + 1].replace(/\*\*/g, '')}</p>
               </div>
@@ -539,7 +574,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             {points[index + 2] && (
               <div className={`mt-1.5 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/5' : 'bg-slate-50'}`}>
                 <p className={`text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/50' : 'text-slate-400'}`}>
-                  Phir
+                  {en ? 'Then' : 'Phir'}
                 </p>
                 <p className={`mt-1 line-clamp-2 text-xs leading-relaxed break-words whitespace-pre-line ${presentMode ? 'text-white/80' : 'text-slate-600'}`}>
                   {points[index + 2].replace(/\*\*/g, '')}
@@ -548,7 +583,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             )}
             {!points[index + 1] && (
               <p className={`mt-3 rounded-xl px-2.5 py-2 text-sm font-semibold ${presentMode ? 'bg-emerald-500/20 text-emerald-200' : 'bg-emerald-50 text-emerald-800'}`}>
-                Ye aakhri point hai. Students ke sawaal lijiye.
+                {en ? 'This is the last point. Take students\' questions.' : 'Ye aakhri point hai. Students ke sawaal lijiye.'}
               </p>
             )}
 
