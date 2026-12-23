@@ -14,7 +14,7 @@
 // long all-or-nothing wait. Target <90s for 27 slides.
 import { createHash } from 'node:crypto';
 
-export const LECTURE_AI_CACHE_VERSION = 'v6-partial-keep-2026-12-23';
+export const LECTURE_AI_CACHE_VERSION = 'v7-numeric-salvage-2026-12-23';
 const BATCH_TIMEOUT_MS = 25000;
 const SINGLE_TIMEOUT_MS = 30000;
 const CONCURRENCY = 4;
@@ -344,7 +344,24 @@ export async function generateAiLecturePlan({ slides, language = 'hinglish', tit
       }
     }
     await Promise.all(Array.from({ length: Math.min(3, failed.length) }, retryWorker));
-    const stillFailed = failed.filter((it) => !points[it.index]);
+    // Third pass: remaining pages after a longer backoff (Groq TPM
+    // window refills), lower concurrency to avoid re-tripping limits.
+    let stillFailed = failed.filter((it) => !points[it.index]);
+    if (stillFailed.length) {
+      log.warn?.(`[lecture-ai] third pass: ${stillFailed.length} page(s)`);
+      await new Promise((r) => setTimeout(r, 12000));
+      exhausted.clear();
+      let nextThird = 0;
+      async function thirdWorker() {
+        while (nextThird < stillFailed.length) {
+          const ti = nextThird;
+          nextThird += 1;
+          await runBatch([stillFailed[ti]], ti, false);
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(2, stillFailed.length) }, thirdWorker));
+      stillFailed = failed.filter((it) => !points[it.index]);
+    }
     if (stillFailed.length) emit(stillFailed.map((it) => ({ index: it.index, point: null })));
   }
 

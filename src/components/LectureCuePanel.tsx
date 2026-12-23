@@ -24,7 +24,7 @@ import {
 
 type PlanSource = 'ai' | 'mixed' | 'auto' | 'manual' | 'none';
 /** Bump to invalidate every stored auto/AI plan (v6: header-garble fix). */
-const PLAN_VERSION = 9;
+const PLAN_VERSION = 10;
 
 interface StoredCue {
   points: string[];
@@ -343,18 +343,126 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
   }, [rehearsing, index]);
 
   const fontScale = state.fontScale ?? 1;
-  const renderScript = (text: string) =>
-    text.split('\n').map((line, li) => {
-      const isCue = line.trim().startsWith('[');
-      const parts = line.split(/\*\*(.+?)\*\*/g);
-      return (
-        <div key={li} className={isCue ? 'opacity-60 italic' : undefined}>
-          {parts.map((part, pi) => pi % 2 === 1
-            ? <strong key={pi} className="rounded bg-amber-200/70 px-1 text-slate-900">{part}</strong>
-            : <React.Fragment key={pi}>{part}</React.Fragment>)}
-        </div>
-      );
-    });
+  const [revealed, setRevealed] = useState<Set<string>>(new Set());
+  const bold = (line: string) =>
+    line.split(/\*\*(.+?)\*\*/g).map((part, pi) =>
+      pi % 2 === 1
+        ? <strong key={pi} className="rounded bg-amber-200/80 px-1 text-slate-900">{part}</strong>
+        : <React.Fragment key={pi}>{part}</React.Fragment>);
+  // Structured interactive cards (Shiv, 23 Dec): not a wall of plain
+  // text — Teacher says highlighted, Students chip, Board work card,
+  // styled table, Teacher asks with tap-to-reveal Expected answer,
+  // Memory trick card, Exam alert warning card.
+  const renderScript = (text: string) => {
+    const lines = text.split('\n');
+    const out: React.ReactNode[] = [];
+    let i = 0;
+    const dark = presentMode;
+    while (i < lines.length) {
+      const line = lines[i].trim();
+      const key = `${index}:${i}`;
+      if (!line) { i += 1; continue; }
+      if (/^TEACHER'S CLASSROOM SCRIPT/i.test(line) || /^Chapter:/i.test(line)) {
+        const chapter = /^Chapter:/i.test(line) ? line.replace(/^Chapter:\s*/i, '') : (lines[i + 1]?.replace(/^Chapter:\s*/i, '') || '');
+        out.push(
+          <div key={key} className="mb-2 rounded-2xl bg-[#7E03FC] px-3.5 py-3 text-white shadow-md shadow-[#7E03FC]/30">
+            <p className="text-[10px] font-black tracking-[0.14em] uppercase opacity-80">Teacher&apos;s Classroom Script</p>
+            {chapter && <p className="mt-0.5 text-lg leading-snug font-black capitalize">{chapter}</p>}
+          </div>);
+        i += /^Chapter:/i.test(line) ? 1 : 2;
+        continue;
+      }
+      if (/^PART \d+/i.test(line)) {
+        out.push(<p key={key} className={`mt-1 mb-2 inline-block rounded-full px-2.5 py-1 text-[11px] font-black tracking-wide uppercase ${dark ? 'bg-white/15 text-white' : 'bg-violet-100 text-violet-800'}`}>{line}</p>);
+        i += 1; continue;
+      }
+      if (/^Teacher says:/i.test(line)) {
+        const body = line.replace(/^Teacher says:\s*/i, '').replace(/^"|"$/g, '');
+        out.push(
+          <div key={key} className={`mb-2 rounded-2xl border-l-4 border-[#7E03FC] px-3.5 py-3 ${dark ? 'bg-white/10' : 'bg-violet-50'}`}>
+            <p className="mb-1 text-[10px] font-black tracking-[0.14em] text-[#7E03FC] uppercase">🎤 Teacher says — boliye</p>
+            <p className="leading-relaxed font-semibold" style={{ fontSize: `${Math.round(17 * fontScale)}px` }}>{bold(body)}</p>
+          </div>);
+        i += 1; continue;
+      }
+      if (/^Students response:/i.test(line)) {
+        out.push(<p key={key} className={`mb-2 inline-block rounded-full px-3 py-1.5 text-sm font-bold ${dark ? 'bg-emerald-500/25 text-emerald-200' : 'bg-emerald-100 text-emerald-900'}`}>🙋 {line.replace(/^Students response:\s*/i, '')}</p>);
+        i += 1; continue;
+      }
+      if (/^Important facts \(Board work\):/i.test(line) || /^Table \(Board work\):/i.test(line)) {
+        const isTable = /^Table/i.test(line);
+        const items: string[] = [];
+        i += 1;
+        while (i < lines.length && (/^[•\-*]/.test(lines[i].trim()) || /^\|/.test(lines[i].trim()))) { items.push(lines[i].trim()); i += 1; }
+        const rows = items.filter((r) => r.startsWith('|') && !/^\|[\s|:-]+\|$/.test(r)).map((r) => r.split('|').map((c) => c.trim()).filter(Boolean));
+        out.push(
+          <div key={key} className={`mb-2 rounded-2xl px-3.5 py-3 ${dark ? 'bg-slate-800 ring-1 ring-white/15' : 'bg-slate-900 text-white shadow-md'}`}>
+            <p className="mb-1.5 text-[10px] font-black tracking-[0.14em] text-amber-300 uppercase">✍️ Board work</p>
+            {isTable && rows.length ? (
+              <table className="w-full text-left text-sm">
+                <tbody>{rows.map((r, ri) => (
+                  <tr key={ri} className={ri === 0 ? 'text-amber-200' : 'border-t border-white/15'}>
+                    {r.map((c, ci) => ri === 0
+                      ? <th key={ci} className="py-1 pr-2 font-black">{c}</th>
+                      : <td key={ci} className="py-1 pr-2 font-semibold">{bold(c)}</td>)}
+                  </tr>))}
+                </tbody>
+              </table>
+            ) : (
+              <ul className="space-y-1">{items.map((b, bi) => <li key={bi} className="flex gap-2 text-[15px] leading-snug font-semibold"><span className="text-amber-300">•</span><span>{bold(b.replace(/^[•\-*]\s*/, ''))}</span></li>)}</ul>
+            )}
+          </div>);
+        continue;
+      }
+      if (/^Teacher asks:/i.test(line)) {
+        out.push(
+          <div key={key} className={`mb-1.5 rounded-2xl px-3.5 py-2.5 ring-1 ${dark ? 'bg-sky-500/15 ring-sky-400/30' : 'bg-sky-50 ring-sky-200'}`}>
+            <p className="text-[10px] font-black tracking-[0.14em] text-sky-600 uppercase">❓ Teacher asks</p>
+            <p className="mt-0.5 leading-snug font-bold" style={{ fontSize: `${Math.round(16 * fontScale)}px` }}>{bold(line.replace(/^Teacher asks:\s*/i, '').replace(/^"|"$/g, ''))}</p>
+          </div>);
+        i += 1; continue;
+      }
+      if (/^Expected answer:/i.test(line)) {
+        const answer = line.replace(/^Expected answer:\s*/i, '');
+        const shown = revealed.has(key);
+        out.push(shown ? (
+          <p key={key} className={`mb-2 rounded-2xl px-3.5 py-2.5 font-bold ${dark ? 'bg-emerald-500/20 text-emerald-200' : 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200'}`}>✅ {bold(answer)}</p>
+        ) : (
+          <button key={key} type="button" onClick={() => setRevealed((r) => new Set(r).add(key))}
+            className="mb-2 min-h-10 w-full cursor-pointer rounded-2xl bg-emerald-600 px-3.5 py-2 text-sm font-black text-white transition hover:bg-emerald-500">
+            👁 Expected answer dekhne ke liye tap kijiye
+          </button>));
+        i += 1; continue;
+      }
+      if (/^Memory trick:/i.test(line) || line.startsWith('🧠')) {
+        out.push(<div key={key} className={`mb-2 rounded-2xl px-3.5 py-2.5 ${dark ? 'bg-amber-500/20 text-amber-100' : 'bg-amber-50 text-amber-950 ring-1 ring-amber-200'}`}><p className="text-[10px] font-black tracking-[0.14em] uppercase opacity-70">🧠 Memory trick</p><p className="mt-0.5 leading-snug font-bold">{bold(line.replace(/^Memory trick:\s*/i, '').replace(/^🧠\s*Memory hook:\s*/i, ''))}</p></div>);
+        i += 1; continue;
+      }
+      if (/^Exam (alert|trap):/i.test(line) || line.startsWith('⚠️')) {
+        out.push(<div key={key} className={`mb-2 rounded-2xl px-3.5 py-2.5 ${dark ? 'bg-red-500/20 text-red-100' : 'bg-red-50 text-red-950 ring-1 ring-red-200'}`}><p className="text-[10px] font-black tracking-[0.14em] uppercase opacity-70">⚠️ Exam alert</p><p className="mt-0.5 leading-snug font-bold">{bold(line.replace(/^Exam (alert|trap):\s*/i, '').replace(/^⚠️\s*Exam trap:\s*/i, ''))}</p></div>);
+        i += 1; continue;
+      }
+      if (/^Final Revision/i.test(line)) {
+        out.push(<p key={key} className="mt-3 mb-2 rounded-2xl bg-slate-900 px-3.5 py-2.5 text-center text-sm font-black tracking-wide text-amber-300 uppercase">⚡ {line.replace(/:$/, '')}</p>);
+        i += 1; continue;
+      }
+      if (/^Closing statement:/i.test(line) || line.startsWith('🏁')) {
+        out.push(<div key={key} className={`mb-2 rounded-2xl px-3.5 py-3 ${dark ? 'bg-emerald-500/20' : 'bg-emerald-600 text-white'}`}><p className="text-[10px] font-black tracking-[0.14em] uppercase opacity-80">🏁 Closing</p><p className="mt-0.5 leading-relaxed font-bold">{bold(line.replace(/^Closing statement:\s*/i, '').replace(/^"|"$/g, ''))}</p></div>);
+        i += 1; continue;
+      }
+      if (/^Option [A-D]:/i.test(line)) {
+        out.push(<p key={key} className={`mb-1 rounded-xl px-3 py-2 text-[15px] font-semibold ${dark ? 'bg-white/10' : 'bg-slate-100'}`}>{bold(line)}</p>);
+        i += 1; continue;
+      }
+      if (line.startsWith('[')) {
+        out.push(<p key={key} className="mb-1.5 text-sm italic opacity-60">{line}</p>);
+        i += 1; continue;
+      }
+      out.push(<p key={key} className="mb-1.5 leading-relaxed font-semibold" style={{ fontSize: `${Math.round(16 * fontScale)}px` }}>{bold(line)}</p>);
+      i += 1;
+    }
+    return out;
+  };
 
   const sourceLabel = useMemo(() => {
     if (generating && aiProgress) return en ? `AI Pro building… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready)` : `AI Pro ban raha hai… ${aiProgress.done}/${aiProgress.total} slides (Smart Plan ready hai)`;
@@ -612,7 +720,7 @@ export const LectureCuePanel: React.FC<LectureCuePanelProps> = ({
             <p title="Is slide ka bolne ka time aur poora plan time" className={`truncate text-[11px] font-bold tracking-wide uppercase ${presentMode ? 'text-white/60' : 'text-slate-400'}`}>
               {en ? 'Say this now' : 'Ab ye boliye'} • {index + 1}/{points.length} <span className="text-violet-600 normal-case">• ⏱ {fmtShortTime(estimateSpeakingSeconds(points[index]))} • {en ? 'total' : 'poora'} {fmtShortTime(points.reduce((a, pt) => a + estimateSpeakingSeconds(pt), 0))}</span>
             </p>
-            <div data-testid="lecture-script" className="mt-1.5 font-semibold break-words" style={{ fontSize: `${Math.round((points[index].length > 220 ? 18 : 20) * fontScale)}px`, lineHeight: 1.5 }}>{renderScript(points[index])}</div>
+            <div data-testid="lecture-script" className="mt-2 break-words">{renderScript(points[index])}</div>
 
             {points[index + 1] && (
               <div className={`mt-3 rounded-xl px-2.5 py-2 ${presentMode ? 'bg-white/10' : 'bg-violet-50'}`}>

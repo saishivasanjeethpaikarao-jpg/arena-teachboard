@@ -292,6 +292,7 @@ export function stripHeaderNoise(s: string): string {
   t = t.replace(/पेज\s*\d+\s*\/\s*\d+/g, ' ');
   t = t.replace(/\b(?:SSC|Railway|GK|GS)(?:\s*[/+&]\s*(?:SSC|Railway|GK|GS))*\b\s*\d*\b/gi, ' ');
   t = t.replace(/\bSSC\s+Railway\b\s*\d*/gi, ' ');
+  t = t.replace(/\b(?:CGL|CHSL|DSSSB|UPSC|CAPF|CDS|TGT|PGT)(?:\s*[-/]\s*(?:CGL|CHSL|DSSSB|UPSC|CAPF|CDS|TGT|PGT))*\s*(?:19|20)\d{2}\b/gi, ' ');
   t = t.replace(/Ask Your Query:[^|]*/gi, ' ');
   t = t.replace(/[\w.]+@gmail\.com/gi, ' ');
   t = clean(t.replace(/\s*[•|]\s*(?=[•|]|$)/g, ' ').replace(/^[•|]\s*/, ''));
@@ -301,9 +302,30 @@ export function stripHeaderNoise(s: string): string {
   return t;
 }
 
+/**
+ * Salvage numeric facts from a garbled line (live v2.25 page-1
+ * finding): fragmented Devanagari lines carried the real facts
+ * "3300 – 1300" and "12.5" but salvage kept only English phrases, so
+ * page 1 had no facts at all (Smart "Slide 1" placeholder) and AI
+ * points mentioning real years were rejected as invented because the
+ * payload text lacked the numbers. Date ranges, years and decimals
+ * extract cleanly even when Hindi fragments.
+ */
+export function salvageNumericFacts(s: string): string[] {
+  const text = stripHeaderNoise(stripBoxes(s));
+  const found: string[] = [];
+  for (const m of text.matchAll(/\b\d{3,4}\s*[-–—]\s*\d{2,4}\b/g)) found.push(clean(m[0]));
+  for (const m of text.matchAll(/\b\d+\.\d+\b/g)) found.push(m[0]);
+  for (const m of text.matchAll(/\b(?:1[0-9]{3}|20[0-2][0-9])\b/g)) {
+    if (!found.some((f) => f.includes(m[0]))) found.push(m[0]);
+  }
+  return [...new Set(found)];
+}
+
 /** Keep only readable lines; salvage clean English phrases from garble. */
 export function readableLines(lines: string[]): string[] {
   const out: string[] = [];
+  const numerics: string[] = [];
   for (const line of lines) {
     const cleaned = stripHeaderNoise(stripFooterRemnants(line));
     if (!cleaned) continue;
@@ -311,9 +333,13 @@ export function readableLines(lines: string[]): string[] {
       out.push(stripHeaderNoise(sanitizeCueText(cleaned)));
     } else {
       out.push(...salvageCleanPhrases(cleaned).map(stripHeaderNoise));
+      numerics.push(...salvageNumericFacts(cleaned));
     }
   }
-  return [...new Set(out.filter(Boolean))];
+  const result = [...new Set(out.filter(Boolean))];
+  const nums = [...new Set(numerics)];
+  if (nums.length) result.push(`Numbers: ${nums.join(' • ')}`);
+  return result;
 }
 
 /** Extract readable text lines per slide with pdf.js (already in the app). */
@@ -424,7 +450,7 @@ export async function requestAiLecturePlanStreaming(
   const payload = slides.map((s) => ({ page: s.page, text: readableLines(s.lines).join('\n').slice(0, 900) }));
   const title = chapterTitle(slides, opts.fileName);
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 150000);
+  const timer = setTimeout(() => controller.abort(), 210000);
   try {
     const res = await fetch('/api/lecture-plan', {
       method: 'POST',
@@ -539,6 +565,7 @@ const ENGLISH_TEMPLATE: [RegExp, string][] = [
   [/Phir aage ye hai ki/g, 'Then, moving ahead:'],
   [/Yahi wajah samjhiye —/g, 'Understand the reason here —'],
   [/Samay par dhyaan dijiye —/g, 'Pay attention to the time period —'],
+  [/Samay aur numbers yaad rakhiye:/g, 'Remember the time period and numbers:'],
   [/Sabse khaas baat ye hai —/g, 'The most special point is —'],
   [/Naam ka matlab samjhiye —/g, 'Understand the meaning of the name —'],
   [/Ye negative point exam mein aata hai —/g, 'This negative point comes in exams —'],
@@ -862,7 +889,7 @@ export function analyzeSlide(linesRaw:string[],page:number){
   const headingCandidates=lines.slice(0,8).filter(l=>!/^[▸•\-*★]/.test(l)&&l.length>=8&&l.length<=90&&/[\u0900-\u097F]/.test(l));
   const heading=(headingCandidates[0]||lines.find(l=>l.length>=3)||`Slide ${page}`).trim();
   const facts=lines.filter(l=>clean(l)!==clean(heading)&&(l.length>=12||/[\u0900-\u097F]/.test(l)));
-  const terms=keyTerms(lines);
+  const terms=keyTerms(lines.filter(l=>!/^Numbers:/.test(l)));
   const dates=[...new Set(lines.join(' ').match(DATE_RE)||[])].map(clean).filter(d=>/\d/.test(d)).sort((x,y)=>(y.includes('–')||y.includes('-')?1:0)-(x.includes('–')||x.includes('-')?1:0)).filter((d,idx,arr)=>!(arr.some(x=>x.includes('–'))&&/^20\d{2}$/.test(d))).slice(0,6);
   const superlative=facts.find(f=>/सबसे|प्रथम|पहला|विशालतम|एकमात्र/.test(f));
   const definition=facts.find(f=>/अर्थ|कहलात|मतलब/.test(f));
@@ -913,7 +940,7 @@ export function chapterTitle(slides: SlideText[], fileName?: string | null): str
   if (candidate) return candidate;
   if (fileName) {
     const cleaned = clean(
-      fileName.replace(/\.(pdf|pptx?|key)$/i, '').replace(/[_-]+/g, ' ').replace(/\b(chapter|ch|unit|part)\s*\d+\b/gi, '').replace(/\s+/g, ' '),
+      fileName.replace(/\.(pdf|pptx?|key)$/i, '').replace(/[_-]+/g, ' ').replace(/\b(chapter|ch|unit|part)\s*\d+\b/gi, '').replace(/^\d{1,2}\s+/, '').replace(/\s+/g, ' '),
     );
     if (cleaned.length >= 4) return cleaned;
   }
@@ -989,8 +1016,12 @@ function tableFromFacts(a: ReturnType<typeof analyzeSlide>): string[] {
   return ['Table (Board work):', header, '|---|---|' + (header.split('|').length > 4 ? '---|' : ''), ...rows];
 }
 
-function classroomSegment(slides: SlideText[], i: number): string {
+function classroomSegment(slides: SlideText[], i: number, chapter = ''): string {
   const a = analyzeSlide(slides[i].lines, slides[i].page);
+  // Page 1 heading is the chapter title (from slide/filename), never
+  // the bare "Slide 1" fallback when extraction garbled the title
+  // line (live v2.25 placeholder finding).
+  if (i === 0 && chapter && (/^Slide \d+$/.test(a.heading) || /^Numbers\b/.test(a.heading))) a.heading = chapter;
   const page = slides[i].page;
   if (a.kind === 'question') {
     const story = buildStoryScriptPlan([slides[i]], 'hinglish')[0];
@@ -1007,8 +1038,10 @@ function classroomSegment(slides: SlideText[], i: number): string {
   dialogue.push(hookFor(a).replace(/^🎯 Hook:\s*/, ''));
   // Title/agenda slides: facts extraction can be empty while the slide
   // still carries real lines — speak those, never a photo placeholder.
-  const speakFacts = a.facts.length ? a.facts
-    : a.lines.filter((l) => clean(l) !== clean(a.heading));
+  const speakFacts = (a.facts.length
+    ? a.facts
+    : a.lines.filter((l) => clean(l) !== clean(a.heading))
+  ).map((f) => f.replace(/^Numbers:\s*/, 'Samay aur numbers yaad rakhiye: '));
   if (speakFacts.length === 0 && a.lines.length === 0) {
     dialogue.push('Is slide par photo ya diagram hai. Pehle photo dhyaan se dekhiye, phir hum usi par baat karenge.');
   }
@@ -1017,7 +1050,7 @@ function classroomSegment(slides: SlideText[], i: number): string {
       dialogue.push(ci === 0 ? `${factConnector(fact, fi)} ${asSentence(clause)}` : asSentence(clause));
     });
   });
-  const board = [...new Set([...a.terms.slice(0, 4), ...a.dates.slice(0, 3), ...(a.facts.length ? [] : speakFacts.slice(0, 3))])].filter(Boolean);
+  const board = [...new Set([a.heading, ...a.terms.slice(0, 4), ...a.dates.slice(0, 3), ...a.nums.slice(0, 4), ...(a.facts.length ? [] : speakFacts.slice(0, 3))])].filter((b) => b && !/^Numbers\b/.test(b) && !/^Samay aur numbers/.test(b) && !/^Slide \d+$/.test(b));
   const askTerm = a.terms[0] || a.heading;
   const expected = a.dates[0]
     ? `${askTerm} — samay ${a.dates[0]}`
@@ -1112,9 +1145,6 @@ export function assembleClassroomParts(
       head.push(
         "TEACHER'S CLASSROOM SCRIPT",
         `Chapter: ${chapter}`,
-        'Target audience: Students (exam preparation)',
-        `Language: ${language === 'english' ? 'English only' : 'Hinglish (simple Hindi + English terminology)'}`,
-        'Style: Interactive classroom — direct speakable lines, page by page',
         '',
       );
     }
@@ -1130,6 +1160,7 @@ export function buildClassroomScript(
   language: LectureLanguage = 'hinglish',
   fileName?: string | null,
 ): ClassroomScript {
-  const segments = slides.map((_, i) => classroomSegment(slides, i));
+  const chapter = chapterTitle(slides, fileName);
+  const segments = slides.map((_, i) => classroomSegment(slides, i, chapter));
   return assembleClassroomParts(segments, slides, language, fileName);
 }

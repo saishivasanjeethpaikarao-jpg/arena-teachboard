@@ -129,6 +129,10 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [eraserPoint, setEraserPoint] = useState<Point | null>(null);
+  // Tool cursor preview (Shiv, 23 Dec): small point matching the tool
+  // — pen dot, highlighter marker, eraser ring, laser glow — never a
+  // + crosshair or big arrow over the slide.
+  const [hoverPoint, setHoverPoint] = useState<Point | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
 
   const activeStrokeRef = useRef<Stroke | null>(null);
@@ -441,6 +445,7 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
     const pt = getNormalizedPoint(e);
     if (tool === 'eraser') setEraserPoint(pt);
+    if (e.pointerType !== 'touch') setHoverPoint(pt);
 
     if (tool === 'laser') {
       isLaserActiveRef.current = true;
@@ -471,6 +476,9 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!drawCanvasRef.current) return;
+    if (e.pointerType !== 'touch' && interactive && tool !== 'pan') {
+      setHoverPoint(getNormalizedPoint(e));
+    }
 
     if (panStartRef.current && onViewportChange) {
       e.preventDefault();
@@ -731,22 +739,45 @@ export const SlideCanvas: React.FC<SlideCanvasProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={finishStroke}
             onPointerCancel={cancelPointer}
+            onPointerLeave={() => { setHoverPoint(null); setEraserPoint(null); }}
             className={`absolute inset-0 block ${
               tool === 'pan' || (!interactive && allowPanOnDrag)
                 ? 'touch-draw-surface cursor-grab active:cursor-grabbing'
                 : interactive
-                  ? 'touch-draw-surface cursor-default'
+                  ? 'touch-draw-surface cursor-none'
                   : 'pointer-events-none'
             }`}
           />
 
+          {/* Tool cursor preview: pen = small dot in pen colour/size,
+              highlighter = larger translucent marker point, laser =
+              glowing dot. Eraser ring below. Move/pan keeps grab hand. */}
+          {interactive && hoverPoint && stageSize.width > 0 && (tool === 'pen' || tool === 'highlighter' || tool === 'laser') && (
+            <div
+              data-tool-cursor={tool}
+              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full"
+              style={{
+                left: `${hoverPoint.x * 100}%`,
+                top: `${hoverPoint.y * 100}%`,
+                width: tool === 'laser' ? 14 : Math.max(tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
+                height: tool === 'laser' ? 14 : Math.max(tool === 'highlighter' ? 16 : 5, (strokeSize ?? (tool === 'highlighter' ? 0.022 : 0.0038)) * stageSize.width),
+                backgroundColor: tool === 'laser' ? '#ef4444' : color,
+                opacity: tool === 'highlighter' ? 0.35 : tool === 'pen' ? Math.max(0.35, strokeOpacity) : 1,
+                border: tool === 'laser' ? '2px solid #fff' : '1.5px solid rgba(255,255,255,0.9)',
+                boxShadow: tool === 'laser'
+                  ? '0 0 14px rgba(239,68,68,0.95), 0 0 4px rgba(239,68,68,0.9)'
+                  : '0 0 0 1px rgba(15,23,42,0.35)',
+              }}
+            />
+          )}
+
           {/* Eraser size ring: shows exactly what will be erased */}
-          {tool === 'eraser' && eraserPoint && stageSize.width > 0 && (
+          {tool === 'eraser' && (eraserPoint || hoverPoint) && stageSize.width > 0 && (
             <div
               className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-700/70 bg-white/25"
               style={{
-                left: `${eraserPoint.x * 100}%`,
-                top: `${eraserPoint.y * 100}%`,
+                left: `${(eraserPoint || hoverPoint)!.x * 100}%`,
+                top: `${(eraserPoint || hoverPoint)!.y * 100}%`,
                 width: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
                 height: Math.max(10, (strokeSize ?? 0.032) * stageSize.width),
               }}
